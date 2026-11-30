@@ -17,6 +17,7 @@ const { formatDistanceLabel, randomDistanceKm, pickBehavior, DURATIONS, randBetw
 const { normalizePhotoIdentity, appendIdentity } = require('../utils/photo-identity')
 const { ENCOUNTER_INTIMACY, encounterCountOf } = require('../utils/encounters')
 const { normalizeCoat, normalizeRoomStyle } = require('../utils/cat-avatar')
+const { validPastTime } = require('../utils/memorial')
 const STORE_KEY = 'mxh_local_db_v1'
 
 /** 内存缓存：同一会话避免每次进页都同步读整库 */
@@ -693,6 +694,7 @@ async function releaseCard(cardId, cloudRelease, cloudRoom) {
       err.code = 'CAT_AWAY'
       throw err
     }
+    if (card.memorial) throw new Error('纪念的猫会一直留在你的手帐里')
   }
 
   if (idx >= 0) db.cards.splice(idx, 1)
@@ -1465,6 +1467,10 @@ async function createCard(payload) {
     placeText: clampText(payload.placeText || '', 30),
     geo,
     mattingFailed: !!payload.mattingFailed,
+    fromAlbum: !!payload.fromAlbum,
+    memorial: false,
+    memorialAt: 0,
+    metAt: 0,
     memoryCount: 0,
     intimacy: careEngine.normalizeIntimacy(
       payload.intimacy != null ? payload.intimacy : 8
@@ -1613,6 +1619,15 @@ async function updateCard(cardId, patch) {
   if (patch.originalFileId !== undefined) card.originalFileId = patch.originalFileId || ''
   if (patch.mattingFailed !== undefined) card.mattingFailed = !!patch.mattingFailed
   if (patch.coat !== undefined) card.coat = normalizeCoat(patch.coat)
+  if (patch.memorial !== undefined) {
+    card.memorial = !!patch.memorial
+    card.memorialAt = patch.memorial ? card.memorialAt || Date.now() : 0
+  }
+  if (patch.metAt !== undefined) {
+    if (!card.fromAlbum && !card.memorial) throw new Error('现场拍下的猫，相遇时间不能修改')
+    if (patch.metAt && !validPastTime(patch.metAt)) throw new Error('日期不对，请重新选')
+    card.metAt = validPastTime(patch.metAt)
+  }
   recomputeStats(db, openid)
   save(db)
   return { card }
@@ -1825,8 +1840,10 @@ async function createMemory(payload) {
     imagePath: payload.imagePath || '',
     imageFileId: payload.imageFileId || '',
     encounter: !!payload.encounter,
+    happenedAt: payload.encounter ? 0 : validPastTime(payload.happenedAt),
     createdAt: Date.now()
   }
+  if (!memory.happenedAt) memory.happenedAt = memory.createdAt
   db.memories.push(memory)
   if (identity) card.photoIdentities = appendIdentity(card.photoIdentities, identity)
   // 真实再遇见：遇见次数 +1，小屋亲密度大涨

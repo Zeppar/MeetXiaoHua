@@ -18,6 +18,13 @@ const WHITELIST = [
 const UNKNOWN_LABEL = '未知小动物'
 const CONFIDENCE_THRESHOLD = 70
 
+/** 发生时间：不早于 1990 年、不晚于现在；不合法返回 0（与 miniprogram/utils/memorial.js 一致） */
+function validPastTime(value, now = Date.now()) {
+  const t = Number(value)
+  if (!Number.isFinite(t) || t < Date.UTC(1990, 0, 1) || t > now + 60 * 1000) return 0
+  return Math.floor(t)
+}
+
 /** 小屋分身的毛色：三种颜色 + 花纹，只收合法的十六进制色 */
 function normalizeCoat(raw) {
   if (!raw || typeof raw !== 'object') return null
@@ -558,6 +565,11 @@ function buildCard(openid, payload, geo) {
     placeText: clampText(payload.placeText, 30),
     geo,
     mattingFailed: !!payload.mattingFailed,
+    // 从相册导入的老照片：之后可以补「第一次见面」的日期；现场拍的不能改
+    fromAlbum: !!payload.fromAlbum,
+    memorial: false,
+    memorialAt: 0,
+    metAt: 0,
     memoryCount: 0,
     intimacy: Math.max(0, Math.min(100, Math.round(Number(payload.intimacy != null ? payload.intimacy : 8) || 0))),
     intimacyDay: '',
@@ -618,6 +630,20 @@ async function updateCard(openid, cardId, patch = {}) {
   }
   if (patch.mattingFailed !== undefined) data.mattingFailed = !!patch.mattingFailed
   if (patch.coat !== undefined) data.coat = _.set(normalizeCoat(patch.coat))
+  // 纪念模式：设为纪念后不再出门、不能送去流浪、不参与熟面孔匹配
+  if (patch.memorial !== undefined) {
+    data.memorial = !!patch.memorial
+    data.memorialAt = patch.memorial ? card.memorialAt || Date.now() : 0
+  }
+  // 「第一次见面」只有相册导入的、或纪念的猫能改；现场拍的相遇时间永远等于拍照时间
+  if (patch.metAt !== undefined) {
+    const willBeMemorial = patch.memorial !== undefined ? !!patch.memorial : !!card.memorial
+    if (!card.fromAlbum && !willBeMemorial) {
+      return { error: '现场拍下的猫，相遇时间不能修改', code: 'BAD_REQUEST' }
+    }
+    if (patch.metAt && !validPastTime(patch.metAt)) return { error: '日期不对，请重新选', code: 'BAD_REQUEST' }
+    data.metAt = validPastTime(patch.metAt)
+  }
   if (patch.pendingBreed !== undefined) data.pendingBreed = patch.pendingBreed || ''
   if (patch.breedReviewStatus !== undefined) data.breedReviewStatus = patch.breedReviewStatus || ''
   if (patch.breedReviewId !== undefined) data.breedReviewId = patch.breedReviewId || ''
@@ -868,8 +894,11 @@ async function createMemory(openid, payload = {}) {
     imageFileId: payload.imageFileId || '',
     imagePath: payload.imagePath || '',
     encounter: !!payload.encounter,
+    // 发生时间：再遇见固定等于记录时间；相册老照片可以选过去的日期
+    happenedAt: payload.encounter ? 0 : validPastTime(payload.happenedAt),
     createdAt: Date.now()
   }
+  if (!doc.happenedAt) doc.happenedAt = doc.createdAt
   const memory = await db.runTransaction(async (tx) => {
     const ref = tx.collection('cards').doc(payload.cardId)
     const current = await readDocument(ref)
@@ -991,7 +1020,12 @@ async function releaseCard(openid, cardId) {
     ownerOpenId: openid, guestCardId: cardId, status: 'active', leaveAt: _.gt(now)
   }).limit(100).get()
   if (active.data.some((v) => !v.fromReleased)) {
-    return { error: '这只猫还在外面，回来后才能送去流浪', code: 'CAT_AWAY' }
+    // 好友邀请的串门不改主人小屋里的状态：主人看到它还在家，提示要说清楚是在好友家
+    const atFriend = active.data.some((v) => v.fromInvite)
+    return {
+      error: atFriend ? '它正在好友家串门，回来后才能送去流浪' : '这只猫还在外面，回来后才能送去流浪',
+      code: 'CAT_AWAY'
+    }
   }
 
   const result = await db.runTransaction(async (tx) => {
@@ -1003,6 +1037,7 @@ async function releaseCard(openid, cardId) {
     if (isAway(current.outing) && current.outing.cardId === cardId) {
       return { error: '这只猫还在外面，回来后才能送去流浪', code: 'CAT_AWAY' }
     }
+    if (cat.memorial) return { error: '纪念的猫会一直留在你的手帐里', code: 'MEMORIAL' }
 
     const roomMateIds = Array.isArray(current.roomMateIds)
       ? current.roomMateIds.filter((id) => id && id !== cardId)
@@ -1321,6 +1356,7 @@ const INVITE_MAX_GUESTS = 20
 async function createVisitInvite(openid, { cardId } = {}) {
   const { card } = await getCard(openid, cardId)
   if (!card) return { error: '找不到这只猫', code: 'NOT_FOUND' }
+  if (card.memorial) return { error: '它在喵星，不去串门啦', code: 'MEMORIAL' }
   const now = Date.now()
   const added = await addWithCollection('visit_invites', {
     _openid: openid,
@@ -1484,6 +1520,9 @@ async function getSharedCard(openid, { shareId } = {}) {
       breed: card.breed || '',
       image,
       encounterCount: Number.isFinite(count) && count >= 1 ? Math.floor(count) : 1,
+      memorial: !!card.memorial,
+      metAt: validPastTime(card.metAt) || shotAt,
+      memorialAt: Number(card.memorialAt) || 0,
       knownDays: shotAt ? Math.max(1, Math.floor((Date.now() - shotAt) / (24 * HOUR_MS)) + 1) : 1,
       shotAt,
       postcard: share.postcard || null
@@ -1555,6 +1594,9 @@ async function advanceOuting(openid, user, now) {
       Object.assign(outing, {
         status: 'home', cardId, homeSince: now, homeDuration: randBetweenHours(6, 12)
       })
+    } else if (outing.status === 'home' && card.memorial) {
+      // 纪念的猫不出门：安静待在小屋里，很久才再检查一次
+      Object.assign(outing, { homeSince: now, homeDuration: 30 * 24 * HOUR_MS })
     } else if (outing.status === 'home') {
       Object.assign(outing, {
         status: 'out', leftAt: now, travelDuration: randBetweenHours(2, 6),

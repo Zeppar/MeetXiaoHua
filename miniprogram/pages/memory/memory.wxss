@@ -104,3 +104,26 @@
 .footer.safe-bottom {
   padding-bottom: calc(var(--space-3) + env(safe-area-inset-bottom));
 }
+
+/* 补记的老照片：发生日期 + 记录于 */
+.recorded {
+  color: var(--color-muted);
+}
+.date-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: var(--space-2);
+  padding: 16rpx 20rpx;
+  border-radius: var(--radius-md);
+  background: var(--color-bg-deep);
+}
+.date-k {
+  font-size: var(--font-sm);
+  color: var(--color-text-2);
+}
+.date-v {
+  font-size: var(--font-sm);
+  font-weight: 700;
+  color: var(--color-title);
+}

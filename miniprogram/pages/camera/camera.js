@@ -251,6 +251,7 @@ Page({
   },
 
   onShoot() {
+    this._fromAlbum = false
     wx.chooseMedia({
       count: 1,
       mediaType: ['image'],
@@ -278,6 +279,8 @@ Page({
   },
 
   onUpload() {
+    // 相册里的老照片：建卡后可以补「第一次见面」的日期
+    this._fromAlbum = true
     const handlePath = (path) => {
       if (!path) {
         wx.showToast({ title: '未选到图片', icon: 'none' })
@@ -987,7 +990,8 @@ Page({
         note: this.data.note,
         placeText: this.data.placeText,
         geo: this.data.geo,
-        photoIdentity: this._catMatch && this._catMatch.identity
+        photoIdentity: this._catMatch && this._catMatch.identity,
+        fromAlbum: !!this._fromAlbum
       })
       wx.hideLoading()
       this.setData({ saving: false })

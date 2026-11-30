@@ -155,7 +155,13 @@ function tickOwnerOuting(ctx) {
   }
 
   // home → out
-  if (outing.status === 'home' && now - outing.homeSince >= outing.homeDuration) {
+  // 纪念的猫不出门：安静待在小屋里
+  if (outing.status === 'home' && tripCard.memorial && now - outing.homeSince >= outing.homeDuration) {
+    outing.homeSince = now
+    outing.homeDuration = 30 * 24 * 60 * 60 * 1000
+    changed = true
+  }
+  if (outing.status === 'home' && !tripCard.memorial && now - outing.homeSince >= outing.homeDuration) {
     outing.status = 'out'
     outing.leftAt = now
     outing.travelDuration = randBetween(DURATIONS.travelMin, DURATIONS.travelMax)

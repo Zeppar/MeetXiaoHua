@@ -290,7 +290,8 @@ async function findCatMatches(paths, options = {}) {
     timed(() => api.listCards({}), TIME_LIMIT_MS, { cards: [] })
   ])
   if (!identity || options.isCurrent && !options.isCurrent()) return { identity, matches: [] }
-  const cards = (listed.cards || []).filter((card) => card && card._id)
+  // 纪念的猫不参与熟面孔匹配：街上拍到长得像的猫，不会被记成它的「再遇见」
+  const cards = (listed.cards || []).filter((card) => card && card._id && !card.memorial)
   const entries = cachedReferences()
   const legacy = {}
   const pending = []

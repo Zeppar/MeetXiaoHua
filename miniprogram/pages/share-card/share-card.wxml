@@ -15,7 +15,11 @@
       </view>
 
       <view class="h2 name">{{displayName}}</view>
-      <view class="meta">
+      <view wx:if="{{share.memorial}}" class="meta">
+        <text class="seal seal-sky">⭐ 在喵星</text>
+        <text class="tiny">{{companion}}</text>
+      </view>
+      <view wx:else class="meta">
         <text class="seal seal-blush">第 {{share.encounterCount}} 次遇见</text>
         <text class="tiny">认识 {{share.knownDays}} 天</text>
         <text wx:if="{{share.breed}}" class="tag tag-muted">{{share.breed}}</text>

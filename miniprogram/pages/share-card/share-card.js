@@ -4,6 +4,7 @@
  */
 const api = require('../../services/api')
 const { formatDateShort, cardDisplayName } = require('../../utils/format')
+const { companionText } = require('../../utils/memorial')
 
 /** 朋友圈打开是「单页模式」（场景值 1154），很多能力受限 */
 function isTimelineSinglePage() {
@@ -62,7 +63,8 @@ Page({
         error: '',
         share,
         displayName,
-        dateLabel: share.shotAt ? formatDateShort(share.shotAt) : ''
+        dateLabel: share.memorial && share.metAt ? formatDateShort(share.metAt) : share.shotAt ? formatDateShort(share.shotAt) : '',
+        companion: share.memorial ? companionText(share.metAt, share.memorialAt || Date.now()) : ''
       })
     } catch (err) {
       this.setData({

@@ -42,7 +42,8 @@
         </view>
 
         <view class="feature-meta">
-          <text class="feature-place">遇见 {{featured.encounterCount}} 次 · 认识 {{featured.knownDays || 1}} 天{{featured.territory ? (' · 地盘：' + featured.territory) : ''}}</text>
+          <text wx:if="{{featured.memorial}}" class="feature-place">⭐ 在喵星 · {{featured.companionText}}</text>
+          <text wx:else class="feature-place">遇见 {{featured.encounterCount}} 次 · 认识 {{featured.knownDays || 1}} 天{{featured.territory ? (' · 地盘：' + featured.territory) : ''}}</text>
           <text class="tiny feature-hint">轻点照片，翻开它的日记</text>
         </view>
 
@@ -121,7 +122,8 @@
             </view>
           </view>
           <view wx:if="{{item.inRoom}}" class="seal seal-mint tile-seal">{{item.roomBadge || '在小屋'}}</view>
-          <view wx:if="{{item.encounterCount > 1}}" class="tile-count num">×{{item.encounterCount}}</view>
+          <view wx:if="{{item.memorial}}" class="tile-count tile-star">⭐</view>
+          <view wx:elif="{{item.encounterCount > 1}}" class="tile-count num">×{{item.encounterCount}}</view>
           <view class="tile-name ellipsis {{item.hasName ? '' : 'is-muted'}}">{{item.displayName}}</view>
         </view>
       </view>

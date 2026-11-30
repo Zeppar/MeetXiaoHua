@@ -10,6 +10,7 @@ const { roomOccupancy } = require('../../utils/room-mates')
 
 /** 熟面孔：按「每一只猫」统计，品种只是普通标签 */
 const { encounterSummary, encounterCountOf, knownDaysOf, territoryOf, lastSeenOf } = require('../../utils/encounters')
+const memorialUtil = require('../../utils/memorial')
 
 /** 邮戳上的两行字：上「年份」，下「月.日」；没有拍摄时间就用 dateLabel */
 function stampOf(c) {
@@ -106,6 +107,8 @@ Page({
       isRoomMain: false,
       roomBadge: inRoom ? '在小屋' : '',
       encounterCount: encounterCountOf(c),
+      memorial: !!c.memorial,
+      companionText: c.memorial ? memorialUtil.companionText(memorialUtil.metAtOf(c), c.memorialAt || Date.now()) : '',
       knownDays: knownDaysOf(c),
       territory: territoryOf(c)
     }

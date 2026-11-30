@@ -32,11 +32,20 @@
 
       <view wx:if="{{recognizedBreed && recognizedBreed !== card.breed}}" class="tip">识别结果：{{recognizedBreed}}</view>
 
+      <!-- 纪念的猫：陪伴了多久，不显示熟面孔的遇见次数 -->
+      <view wx:if="{{memorial}}" class="faces-line">
+        <text class="seal seal-sky">⭐ 在喵星</text>
+        <text class="tiny">{{companionText}}</text>
+      </view>
       <!-- 熟面孔：遇见几次、认识几天、它的地盘 -->
-      <view class="faces-line">
+      <view wx:else class="faces-line">
         <text class="seal seal-blush">第 {{encounterCount}} 次遇见</text>
         <text class="tiny">认识 {{knownDays || 1}} 天{{lastSeenLabel ? (' · 最近一次 ' + lastSeenLabel) : ''}}</text>
       </view>
+      <!-- 第一次见面：相册导入的、或纪念的猫可以改；现场拍的不显示入口 -->
+      <picker wx:if="{{canEditMetAt}}" mode="date" start="1990-01-01" end="{{today}}" value="{{metDate}}" bindchange="onMetDateChange">
+        <view class="tiny met-row">第一次见面：{{metDate}} · 点这里修改</view>
+      </picker>
       <view wx:if="{{territory}}" class="tiny faces-territory">它的地盘：{{territory}}</view>
 
       <!-- 还没有地点：用户自己补，不替他猜 -->
@@ -127,7 +136,7 @@
         </view>
       </block>
       <view class="action-pair share-pair">
-        <button class="btn-secondary grow" open-type="share" data-kind="invite">邀请好友接待它</button>
+        <button wx:if="{{!memorial}}" class="btn-secondary grow" open-type="share" data-kind="invite">邀请好友接待它</button>
         <button class="btn-secondary grow" open-type="share" data-kind="card">分享猫卡</button>
       </view>
       <button class="btn-soft btn-block poster-btn" bindtap="onMakePoster">生成海报（发朋友圈、小红书）</button>

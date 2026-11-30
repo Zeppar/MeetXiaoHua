@@ -470,3 +470,7 @@
   font-size: var(--font-xs);
   font-weight: 700;
 }
+
+.tile-star {
+  background: var(--color-sky-soft);
+}

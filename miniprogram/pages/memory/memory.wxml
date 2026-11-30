@@ -23,6 +23,7 @@
       <view class="entry-head">
         <text class="tag tag-blush">{{item.timeLabel}}</text>
         <text wx:if="{{item.encounterLabel}}" class="seal seal-blush">{{item.encounterLabel}}</text>
+        <text wx:if="{{item.recordedLabel}}" class="tiny recorded">{{item.recordedLabel}}</text>
       </view>
       <view class="entry-text hand">{{item.text}}</view>
       <view
@@ -65,7 +66,15 @@
     bind:confirm="onConfirmAdd"
     bind:input="onDraftInput"
     bind:extra="onPickImage"
-  />
+  >
+    <!-- 相册老照片 / 纪念的猫：选这件事发生在哪天；现场拍的不显示 -->
+    <picker wx:if="{{canPickDate}}" mode="date" start="1990-01-01" end="{{today}}" value="{{draftDate}}" bindchange="onDateChange">
+      <view class="date-row">
+        <text class="date-k">这件事发生在</text>
+        <text class="date-v">{{draftDate}} ›</text>
+      </view>
+    </picker>
+  </text-modal>
 
   <cat-loading show="{{pageLoading}}" text="{{loadingText}}" />
 </view>

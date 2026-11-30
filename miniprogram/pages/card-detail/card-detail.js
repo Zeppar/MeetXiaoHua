@@ -9,6 +9,7 @@ const { intimacyView } = require('../../services/care-engine')
 const { roomOccupancy } = require('../../utils/room-mates')
 const { encounterCountOf, knownDaysOf, lastSeenOf, territoryOf } = require('../../utils/encounters')
 const onboarding = require('../../utils/onboarding')
+const memorialUtil = require('../../utils/memorial')
 const {
   normalizeGeo,
   blurCoordinate,
@@ -189,7 +190,7 @@ Page({
         {}
       const occ = roomOccupancy(user)
       const isInRoom = occ.isInRoom(this.cardId)
-      const stamp = stampOf(named.shotAt)
+      const stamp = stampOf(memorialUtil.metAtOf(named))
       this.setData({
         intimacyPaws: pawsOf(bond.value),
         stampK: stamp.stampK,
@@ -215,6 +216,14 @@ Page({
         roomFull: occ.full,
         roomTag: isInRoom ? '在小屋里' : '',
         roomUnlocked: onboarding.isRoomUnlocked(),
+        // 纪念模式：陪伴了多久；相册导入 / 纪念的猫可以改「第一次见面」
+        memorial: !!named.memorial,
+        companionText: named.memorial
+          ? memorialUtil.companionText(memorialUtil.metAtOf(named), named.memorialAt || Date.now())
+          : '',
+        canEditMetAt: memorialUtil.canEditMetAt(named),
+        metDate: memorialUtil.toPickerDate(memorialUtil.metAtOf(named)),
+        today: memorialUtil.toPickerDate(Date.now()),
         // 没有地点：不替用户猜，给两个补法；超过 30 分钟就不提供「记下这里」
         needPlace: !normalizeGeo(named.geo) && String(this.cardId).indexOf('debug_') !== 0,
         canPlaceHere: Date.now() - (Number(named.shotAt) || 0) <= PLACE_HERE_WINDOW_MS
@@ -299,7 +308,7 @@ Page({
     return {
       image: this.data.displayImage,
       name: this.data.displayName || '一只小猫',
-      line: `第 ${count} 次遇见 · 认识 ${this.data.knownDays || 1} 天`,
+      line: this.data.memorial ? this.data.companionText : `第 ${count} 次遇见 · 认识 ${this.data.knownDays || 1} 天`,
       sub: card.breed && card.breed !== '待识别' ? card.breed : '',
       dateLabel: card.shotAt ? formatDateShort(card.shotAt).slice(5) : ''
     }
@@ -357,13 +366,52 @@ Page({
   },
 
   onMoreActions() {
+    const memorial = !!this.data.memorial
+    const items = ['分享到朋友圈', memorial ? '取消纪念' : '设为纪念（它去了喵星）']
+    if (!memorial) items.push(copy.buttons.releaseCat)
     wx.showActionSheet({
-      itemList: ['分享到朋友圈', copy.buttons.releaseCat],
+      itemList: items,
       success: (res) => {
         if (res.tapIndex === 0) this.onOpenSharePage()
-        if (res.tapIndex === 1) this.onRelease()
+        if (res.tapIndex === 1) this.onToggleMemorial()
+        if (res.tapIndex === 2 && !memorial) this.onRelease()
       }
     })
+  },
+
+  /** 设为纪念：一直留在图鉴和小屋，不再出门串门，不参与熟面孔匹配 */
+  onToggleMemorial() {
+    const next = !this.data.memorial
+    wx.showModal({
+      title: next ? '设为纪念？' : '取消纪念？',
+      content: next
+        ? '它会一直留在你的图鉴和小屋里，安安静静地待着，不再出门串门。你可以设置你们第一次见面的日期，补上以前的照片。'
+        : '取消后，它会像其他猫一样出门串门。',
+      confirmText: next ? '设为纪念' : '取消纪念',
+      success: async (r) => {
+        if (!r.confirm) return
+        try {
+          await api.updateCard(this.cardId, { memorial: next })
+          wx.showToast({ title: next ? '它会一直在这里' : '已取消纪念', icon: 'none' })
+          this.load()
+        } catch (err) {
+          wx.showToast({ title: (err && err.message) || '没设置成功，请重试', icon: 'none' })
+        }
+      }
+    })
+  },
+
+  /** 第一次见面的日期：只有相册导入的、或纪念的猫能改 */
+  async onMetDateChange(e) {
+    const metAt = memorialUtil.fromPickerDate(e.detail.value)
+    if (!metAt) return
+    try {
+      await api.updateCard(this.cardId, { metAt })
+      wx.showToast({ title: '已记下你们第一次见面的日子', icon: 'none' })
+      this.load()
+    } catch (err) {
+      wx.showToast({ title: (err && err.message) || '没保存成功，请重试', icon: 'none' })
+    }
   },
 
   /**

@@ -17,7 +17,8 @@ function lastSeenOf(card) {
 }
 
 function knownDaysOf(card, now = Date.now()) {
-  const since = Number(card && card.shotAt)
+  // 设过「第一次见面」（相册老照片 / 纪念的猫）就从那天算，否则从拍照那天算
+  const since = Number(card && (card.metAt || card.shotAt))
   if (!since) return 0
   return Math.max(1, Math.floor((now - since) / DAY_MS) + 1)
 }

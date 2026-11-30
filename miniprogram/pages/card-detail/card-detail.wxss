@@ -346,3 +346,10 @@
   width: 750px;
   height: 1200px;
 }
+
+/* 纪念：第一次见面日期 */
+.met-row {
+  display: block;
+  margin-top: 8rpx;
+  color: var(--color-sky-ink);
+}

@@ -348,6 +348,11 @@ function mergeCardLists(cloudCards, localCards) {
       ...mergeEncounterFields(c, localCard),
       intimacy: Math.max(Number(c.intimacy) || 0, Number(localCard.intimacy) || 0),
       coat: c.coat || localCard.coat || null,
+      // 纪念相关字段：云端还没同步到时保留本地的
+      fromAlbum: !!(c.fromAlbum || localCard.fromAlbum),
+      memorial: c.memorial !== undefined ? !!c.memorial : !!localCard.memorial,
+      memorialAt: Number(c.memorialAt) || Number(localCard.memorialAt) || 0,
+      metAt: Number(c.metAt) || Number(localCard.metAt) || 0,
       geo: pickGeo(c.geo, localCard.geo)
     }
   })
@@ -910,13 +915,51 @@ async function listMemories(cardId) {
 }
 
 let embeddingUnavailable = false
+/** 本机服务没开或没配模型：这次运行不再试本机 */
+let localEmbedOff = false
+
+/** 只有微信开发者工具里才连得到本机 127.0.0.1；手机上一律走云函数 */
+function isDevtools() {
+  try {
+    const info = (wx.getDeviceInfo && wx.getDeviceInfo()) || wx.getSystemInfoSync()
+    return !!info && info.platform === 'devtools'
+  } catch (e) {
+    return false
+  }
+}
+
+/**
+ * 开发者工具里直接请求本机 scripts/rembg-server.py 的 /api/embed。
+ * 云函数跑在腾讯云上，访问不到本机，所以本地调试不能走云端这条路。
+ */
+function embedLocally(imageBase64) {
+  const base = String(require('../constants/matting-local').BASE_URL || 'http://127.0.0.1:7001').replace(/\/$/, '')
+  return new Promise((resolve) => {
+    wx.request({
+      url: `${base}/api/embed`,
+      method: 'POST',
+      data: wx.base64ToArrayBuffer(imageBase64),
+      header: { 'Content-Type': 'image/jpeg' },
+      timeout: 8000,
+      success: (res) => resolve({ status: res.statusCode, embedding: (res.data && res.data.embedding) || '' }),
+      fail: () => resolve({ status: 0, embedding: '' })
+    })
+  })
+}
 
 function canEmbedCatPhoto() {
-  return useCloud && !embeddingUnavailable
+  return (isDevtools() && !localEmbedOff) || (useCloud && !embeddingUnavailable)
 }
 
 async function embedCatPhoto(imageBase64) {
   if (!canEmbedCatPhoto() || !imageBase64) return ''
+  if (isDevtools() && !localEmbedOff) {
+    const res = await embedLocally(imageBase64)
+    if (res.embedding) return res.embedding
+    // 连不上（没启动）或 503（没配 CAT_REID_MODEL）：退回云端
+    if (res.status === 0 || res.status === 503) localEmbedOff = true
+  }
+  if (!useCloud || embeddingUnavailable) return ''
   try {
     const result = await callCloud('embedCatPhoto', { imageBase64 })
     if (result.code === 'DISABLED') embeddingUnavailable = true
