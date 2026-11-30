@@ -62,9 +62,10 @@ module.exports = { km: km, clean: clean };
           <view class="tool-ico"><image class="tool-img" src="/assets/art/room-decor.svg" mode="aspectFit" /></view>
           <text class="tool-label">家具</text>
         </view>
-        <view class="tool {{roomStyle === 'cartoon' ? 'tool-on' : ''}}" hover-class="tap-press" bindtap="onToggleRoomStyle" aria-role="button" aria-label="切换卡通或真猫">
-          <view class="tool-ico"><image class="tool-img" src="/assets/art/cat-sit.svg" mode="aspectFit" /></view>
-          <text class="tool-label">{{roomStyle === 'cartoon' ? '卡通' : '真猫'}}</text>
+        <!-- 两种模式平级：图标和文字直接显示当前是哪种，不用高亮表示开关 -->
+        <view class="tool" hover-class="tap-press" bindtap="onToggleRoomStyle" aria-role="button" aria-label="{{roomStyle === 'photo' ? '当前真猫模式，点一下切到卡通' : '当前卡通模式，点一下切到真猫'}}">
+          <view class="tool-ico"><image class="tool-img {{roomStyle === 'photo' && styleIcon ? 'tool-img-photo' : ''}}" src="{{roomStyle === 'photo' && styleIcon ? styleIcon : '/assets/art/cat-sit.svg'}}" mode="aspectFit" /></view>
+          <text class="tool-label">{{roomStyle === 'photo' ? '真猫' : '卡通'}}</text>
         </view>
         <view class="tool" hover-class="tap-press" bindtap="onChangeBg" aria-role="button" aria-label="换背景">
           <view class="tool-ico"><image class="tool-img" src="/assets/art/room-bg.svg" mode="aspectFit" /></view>
@@ -315,9 +316,10 @@ module.exports = { km: km, clean: clean };
 
       <!-- 照顾：状态小条 + 圆形动作按钮 -->
       <view wx:elif="{{hasDisplay}}" class="tray paper">
+        <!-- 点猫打开动作时只隐藏不移除：占位不变，场景就不会跟着伸缩抖动 -->
         <view
-          wx:if="{{(unreadBadge || visitor) && !showRing}}"
-          class="focus-back"
+          wx:if="{{unreadBadge || visitor}}"
+          class="focus-back {{showRing ? 'keep-space' : ''}}"
           hover-class="tap-press"
           bindtap="onFocusEvent"
         >‹ {{unreadBadge ? '有一张新明信片' : '有猫在串门'}}</view>
@@ -330,7 +332,7 @@ module.exports = { km: km, clean: clean };
           </view>
           <text class="bond-v num">{{intimacyValue}}</text>
         </view>
-        <view wx:if="{{roomEvent && !showRing}}" class="room-event hand">{{roomEvent}}</view>
+        <view wx:if="{{roomEvent}}" class="room-event hand">{{roomEvent}}</view>
 
         <view wx:if="{{showRing}}" class="acts">
           <view

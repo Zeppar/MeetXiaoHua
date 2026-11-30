@@ -232,10 +232,14 @@ Page({
       this._prepareShareCover()
       if (this._askNameOnce) {
         this._askNameOnce = false
-        wx.showToast({ title: '收进手帐啦，给它起个名字吧', icon: 'none' })
+        // 第一只猫：贴纸落到纸上、爪印散开、盖邮戳，横幅说一句话，动效放完再请起名
+        this.setData({ firstReveal: true })
         setTimeout(() => {
           if (!this.__mxhUnloaded && !this.data.showNameModal) this.onEditName()
-        }, 900)
+        }, 1900)
+        setTimeout(() => {
+          if (!this.__mxhUnloaded) this.setData({ firstReveal: false })
+        }, 4200)
       }
     })
   },

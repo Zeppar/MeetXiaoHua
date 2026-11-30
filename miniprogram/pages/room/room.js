@@ -29,7 +29,7 @@ const DEBUG_MOCK_CAT = {
   _id: 'debug_room_cat',
   breed: '中华田园猫',
   name: '小花',
-  cutoutPath: '/assets/illus/cat-cutout-border.png',
+  cutoutPath: '/assets/art/cat-sit.svg',
   originalPath: '/assets/illus/mascot.jpg',
   memoryCount: 2
 }
@@ -461,10 +461,21 @@ Page({
     } catch (e) {
       /* 存不下就只在这次生效 */
     }
-    this.setData({ roomStyle: next })
+    // 原地换图：不整页刷新，猫不回原位、不闪 loading
+    const patch = { roomStyle: next }
+    const main = this._displaySrc
+    if (main && main._id === this.data.displayCardId) patch.displayImage = this._catImage(main)
+    const mateSrc = this._mateSrc || {}
+    ;(this.data.roomMates || []).forEach((m, i) => {
+      const src = mateSrc[m.id]
+      if (src) patch[`roomMates[${i}].image`] = this._catImage(src)
+    })
+    if (this._rawVisitor && this.data.visitor && this.data.visitor.id === this._rawVisitor.id) {
+      patch['visitor.image'] = this._visitorView(this._rawVisitor).image
+    }
+    this.setData(patch)
     wx.showToast({ title: next === 'photo' ? '已切到真猫模式' : '已切到卡通模式', icon: 'none' })
     api.updateProfile({ roomStyle: next }).catch((e) => console.warn('[room] save room style', e))
-    this.refresh()
   },
 
   /** 旧猫卡还没有毛色：从贴纸里读一次，双写进猫卡，之后小屋就能画分身 */
@@ -491,9 +502,11 @@ Page({
   },
 
   applyDisplayCard(displayCard) {
+    this._displaySrc = displayCard || null
     if (!displayCard) {
       return {
         displayImage: '',
+        styleIcon: '',
         displayBreed: '',
         displayCardId: '',
         memoryCount: 0,
@@ -505,6 +518,8 @@ Page({
     const bond = intimacyView(displayCard)
     return {
       displayImage: this._catImage(displayCard),
+      /** 真猫模式下工具栏图标用这只猫的贴纸 */
+      styleIcon: pickCardImage(displayCard) || '',
       displayBreed: cardDisplayName({
         ...displayCard,
         name: cache.getCardName(displayCard._id, displayCard.name || '')
@@ -526,6 +541,7 @@ Page({
     ;(cards || []).forEach((c) => {
       if (c && c._id) byId[c._id] = c
     })
+    this._mateSrc = byId
     const mates = []
     ids.forEach((id, i) => {
       const src = byId[id]
@@ -756,7 +772,7 @@ Page({
       awayCatImage,
       outingCardId,
       unreadBadge: room.unreadBadge || 0,
-      visitor: this._visitorView(room.visitor),
+      visitor: this._visitorView((this._rawVisitor = room.visitor || null)),
       leftTrace: room.leftTrace,
       debugLabel: this.debugLabelOf(force),
       ready: true

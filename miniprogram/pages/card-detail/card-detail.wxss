@@ -353,3 +353,62 @@
   margin-top: 8rpx;
   color: var(--color-sky-ink);
 }
+
+/* ===== 第一只猫：贴纸「贴」到纸上 ===== */
+@keyframes stick-on {
+  0% { opacity: 0; transform: translateY(-80rpx) rotate(-14deg) scale(1.28); }
+  55% { opacity: 1; transform: translateY(8rpx) rotate(-1deg) scale(0.96); }
+  75% { transform: translateY(-4rpx) rotate(-3deg) scale(1.02); }
+  100% { opacity: 1; transform: translateY(0) rotate(-2.5deg) scale(1); }
+}
+.photo-first .photo-img {
+  animation: stick-on 0.75s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+/* 邮戳等贴纸落稳再盖下去 */
+.photo-first .photo-stamp {
+  animation-delay: 0.85s;
+}
+
+/* 爪印：从中心往外散开再淡掉 */
+@keyframes paw-burst {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.4) rotate(var(--r)); }
+  25% { opacity: 0.9; }
+  100% { opacity: 0; transform: translate(var(--x), var(--y)) scale(1) rotate(var(--r)); }
+}
+.burst-paw {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 44rpx;
+  height: 44rpx;
+  margin: -22rpx 0 0 -22rpx;
+  opacity: 0;
+  z-index: 4;
+  pointer-events: none;
+  animation: paw-burst 1.1s ease-out 0.55s both;
+}
+.bp1 { --x: -260rpx; --y: -170rpx; --r: -30deg; }
+.bp2 { --x: 250rpx; --y: -190rpx; --r: 25deg; animation-delay: 0.6s; }
+.bp3 { --x: -290rpx; --y: 60rpx; --r: -60deg; animation-delay: 0.65s; }
+.bp4 { --x: 280rpx; --y: 90rpx; --r: 50deg; animation-delay: 0.58s; }
+.bp5 { --x: -140rpx; --y: 250rpx; --r: -15deg; animation-delay: 0.7s; }
+.bp6 { --x: 160rpx; --y: 240rpx; --r: 20deg; animation-delay: 0.62s; }
+
+/* 顶部横幅：落下来，停一会儿，自己淡出 */
+@keyframes banner-life {
+  0% { opacity: 0; transform: translateY(-24rpx); }
+  12% { opacity: 1; transform: translateY(0); }
+  80% { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0; transform: translateY(-12rpx); }
+}
+.first-banner {
+  margin: 0 auto var(--space-3);
+  padding: 14rpx 32rpx;
+  width: fit-content;
+  border-radius: var(--radius-pill);
+  background: var(--color-note);
+  color: var(--color-title);
+  font-size: var(--font-md);
+  box-shadow: var(--shadow-card);
+  animation: banner-life 4s ease both 0.9s;
+}

@@ -1057,7 +1057,8 @@ async function getCloudRoomState() {
     if (user) {
       const outing = user.outing || {}
       const away = outing.status === 'out' || outing.status === 'visiting'
-      return {
+      // 兜底结果也记下来：护理前要靠它把云端小屋布局镜像到本地
+      lastCloudRoom = {
         user,
         myCatStatus: away ? 'away' : user.displayCardId ? 'home' : 'none',
         outingPhase: away ? outing.status : user.displayCardId ? 'home' : 'none',
@@ -1069,6 +1070,7 @@ async function getCloudRoomState() {
         unreadReport: outing.unreadReport || null,
         autoShowReport: false
       }
+      return lastCloudRoom
     }
   } catch (err) {
     console.warn('[api] cloud room profile fail', err)
@@ -1156,6 +1158,34 @@ async function getRoomState() {
   return res
 }
 
+/**
+ * 小屋画面按云端布局显示，护理却走本地：换设备 / 清过缓存时本地没有小屋布局，
+ * 会报「小屋里还没有猫」或护理错猫。护理前把云端的小屋布局和这只猫镜像到本地。
+ */
+async function mirrorCloudRoomLayout(cardId) {
+  const cloudUser = useCloud && lastCloudRoom && lastCloudRoom.user
+  if (!cloudUser) return
+  const cloudIds = [cloudUser.displayCardId, ...(cloudUser.roomMateIds || [])].filter(Boolean)
+  if (!cloudIds.length) return
+  const target = cardId || cloudUser.displayCardId || ''
+  if (!target || cloudIds.indexOf(target) < 0) return
+  try {
+    const { user } = await local.getProfile()
+    const localIds = [user && user.displayCardId, ...((user && user.roomMateIds) || [])].filter(Boolean)
+    if (localIds.indexOf(target) >= 0) return
+    await ensureLocalCard(target)
+    // 本地独有的本机猫（card_ 开头）保留在同住名单里
+    const localOnly = localIds.filter((id) => id.startsWith('card_') && cloudIds.indexOf(id) < 0)
+    const res = await local.updateProfile({
+      displayCardId: cloudUser.displayCardId || target,
+      roomMateIds: [...(cloudUser.roomMateIds || []), ...localOnly]
+    })
+    if (res && res.user) cache.cacheUser(res.user)
+  } catch (e) {
+    console.warn('[api] mirror cloud room layout fail', e)
+  }
+}
+
 async function careCat(payload) {
   // 护理状态优先本地，保证离线衰减与互动即时；亲密度同步云端
   if (payload && payload.cardId && lastCloudRoom && lastCloudRoom.outingCardId === payload.cardId) {
@@ -1163,6 +1193,7 @@ async function careCat(payload) {
     err.code = 'CAT_AWAY'
     throw err
   }
+  await mirrorCloudRoomLayout(payload && payload.cardId)
   const res = await local.careCat({ ...(payload || {}), useCloudOuting: useCloud })
   if (res && res.user) {
     cache.cacheUser(res.user)

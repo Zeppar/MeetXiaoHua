@@ -1895,6 +1895,21 @@ async function onMediaCheckResult(evt) {
   return { ok: true }
 }
 
+/** 用到的所有集合：新环境里缺哪个，第一次报「集合不存在」时一次性建好 */
+const ALL_COLLECTIONS = [
+  'users', 'cards', 'memories', 'visits', 'visitLogs', 'outingLogs', 'released_cats',
+  'visit_invites', 'card_shares', 'usage_daily', 'breed_reviews', 'duels'
+]
+
+function isMissingCollection(e) {
+  const msg = String((e && (e.message || e.errMsg)) || '')
+  return (e && e.errCode === -502005) || /-502005|collection not exist|Table not exist/i.test(msg)
+}
+
+async function ensureCollections() {
+  await Promise.all(ALL_COLLECTIONS.map((name) => db.createCollection(name).catch(() => {})))
+}
+
 exports.main = async (event) => {
   const mediaEvt = security.parseMediaCheckEvent(event)
   if (mediaEvt) return onMediaCheckResult(mediaEvt)
@@ -1902,6 +1917,26 @@ exports.main = async (event) => {
   const openid = wxContext.OPENID
   const action = event.action
   try {
+    return await runAction(action, event, openid)
+  } catch (e) {
+    if (isMissingCollection(e)) {
+      // 新环境缺集合（例如 visitLogs）：建好后重试一次。事务失败会整体回滚，重试是安全的
+      console.warn(action, 'missing collection, creating and retrying', e.message || e.errMsg)
+      try {
+        await ensureCollections()
+        return await runAction(action, event, openid)
+      } catch (err) {
+        console.error(action, err)
+        return { error: err.message || 'server error', code: 'SERVER' }
+      }
+    }
+    console.error(action, e)
+    return { error: e.message || 'server error', code: 'SERVER' }
+  }
+}
+
+async function runAction(action, event, openid) {
+  {
     switch (action) {
       case 'login':
         return await login(openid)
@@ -1972,8 +2007,5 @@ exports.main = async (event) => {
       default:
         return { error: `unknown action: ${action}`, code: 'BAD_ACTION' }
     }
-  } catch (e) {
-    console.error(action, e)
-    return { error: e.message || 'server error', code: 'SERVER' }
   }
 }

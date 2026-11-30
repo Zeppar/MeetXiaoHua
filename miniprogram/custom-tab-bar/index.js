@@ -16,6 +16,8 @@ Component({
   data: {
     selected: 0,
     hidden: false,
+    /** 刚从隐藏变成显示：播一次解锁动效 */
+    justRevealed: false,
     /** 有 2 只猫前小屋上锁，新手先专心拍猫 */
     roomLocked: false
   },
@@ -35,7 +37,14 @@ Component({
       if (roomLocked !== this.data.roomLocked) this.setData({ roomLocked })
     },
     setHidden(hidden) {
-      this.setData({ hidden: !!hidden })
+      const next = !!hidden
+      // 从隐藏变成显示：播一次「解锁」动效（导航滑上来，新出现的按钮跳一下）
+      const reveal = this.data.hidden && !next
+      this.setData({ hidden: next, justRevealed: reveal })
+      if (reveal) {
+        clearTimeout(this._revealTimer)
+        this._revealTimer = setTimeout(() => this.setData({ justRevealed: false }), 2200)
+      }
     },
     onSwitch(e) {
       const { path, index } = e.currentTarget.dataset

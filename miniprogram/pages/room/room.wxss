@@ -1243,3 +1243,14 @@
 .card-share {
   margin-top: var(--space-2);
 }
+
+/* 点猫打开动作时：这些行只隐藏不移除，底部面板高度不变，场景不抖 */
+.keep-space {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* 真猫模式：工具图标直接显示当前这只猫的贴纸 */
+.tool-img-photo {
+  border-radius: 50%;
+}

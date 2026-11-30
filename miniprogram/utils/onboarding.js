@@ -7,6 +7,7 @@ const cache = require('../services/storage-cache')
 const ROOM_UNLOCK_CATS = 2
 const KEY_ROOM_UNLOCKED = 'mxh_room_unlocked'
 const KEY_ROOM_CELEBRATED = 'mxh_room_unlock_celebrated'
+const KEY_FIRST_WELCOMED = 'mxh_first_cat_welcomed'
 
 function readFlag(key) {
   try {
@@ -47,6 +48,13 @@ function takeUnlockCelebration(cardCount) {
   return true
 }
 
+/** 拍到第一只猫后回到首页：欢迎一次（只在恰好 1 只猫时，老用户不会看到） */
+function takeFirstWelcome(cardCount) {
+  if (cardCount !== 1 || readFlag(KEY_FIRST_WELCOMED)) return false
+  writeFlag(KEY_FIRST_WELCOMED)
+  return true
+}
+
 /** 老用户（解锁前就有很多猫）不需要庆祝：直接标记 */
 function skipUnlockCelebration() {
   writeFlag(KEY_ROOM_CELEBRATED)
@@ -56,6 +64,7 @@ module.exports = {
   ROOM_UNLOCK_CATS,
   isRoomUnlocked,
   takeUnlockCelebration,
+  takeFirstWelcome,
   skipUnlockCelebration,
   cachedCardCount
 }

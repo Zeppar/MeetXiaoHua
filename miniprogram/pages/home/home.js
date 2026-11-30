@@ -103,17 +103,25 @@ Page({
     const showPrivacy = !cache.isPrivacyAgreed()
     // 先用缓存判断，避免老用户进首页闪一下新手页；真实数量回来后再校正
     const cachedCount = onboarding.cachedCardCount()
+    const isNewbie = cachedCount === 0 && !this._everHadCats
     this.setData({
       showPrivacy,
       greeting: greetingOf(),
       today: todayLabel(),
-      isNewbie: cachedCount === 0 && !this._everHadCats,
+      isNewbie,
       roomUnlocked: onboarding.isRoomUnlocked(cachedCount)
     })
+    this._toggleTabBar(isNewbie)
     this.loadRoom(this.loadRecent())
   },
 
   noop() {},
+
+  /** 新用户只做一件事：拍第一只猫。拍到之前不显示底部导航，拍完再出现 */
+  _toggleTabBar(hidden) {
+    const tabBar = typeof this.getTabBar === 'function' && this.getTabBar()
+    if (tabBar && tabBar.setHidden && tabBar.data.hidden !== hidden) tabBar.setHidden(hidden)
+  },
 
   onAgreePrivacy() {
     cache.setPrivacyAgreed()
@@ -132,10 +140,13 @@ Page({
       recentCount: all.length,
       encounterTotal: encounterSummary(all).encounterTotal,
       isNewbie: all.length === 0,
+      // 拍到第一只猫后第一次回到首页：显示一次欢迎条（再进来就没有了）
+      justGraduated: this.data.justGraduated || onboarding.takeFirstWelcome(all.length),
       roomUnlocked
     })
     const tabBar = typeof this.getTabBar === 'function' && this.getTabBar()
     if (tabBar && tabBar.refreshLock) tabBar.refreshLock(all.length)
+    this._toggleTabBar(all.length === 0)
     if (onboarding.takeUnlockCelebration(all.length)) {
       wx.showModal({
         title: '小屋解锁了',

@@ -1,12 +1,23 @@
 <view class="detail-root">
   <view class="page page-sub detail" wx:if="{{card}}">
+    <!-- 第一只猫收进手帐：顶部横幅，几秒后自动淡出 -->
+    <view wx:if="{{firstReveal}}" class="first-banner hand">第 1 只猫，收进你的手帐啦</view>
     <!-- 一页日记 -->
     <view class="diary paper anim-rise">
       <view class="tape"></view>
 
       <!-- 贴纸：轻触看大图，长按保存 -->
-      <view class="photo" bindlongpress="onLongPress" bindtap="onLongPress">
+      <view class="photo {{firstReveal ? 'photo-first' : ''}}" bindlongpress="onLongPress" bindtap="onLongPress">
         <image class="photo-img sticker tilt-l" src="{{displayImage}}" mode="aspectFit" />
+        <!-- 第一只猫：爪印从贴纸四周散开 -->
+        <block wx:if="{{firstReveal}}">
+          <image class="burst-paw bp1" src="/assets/icons/paw-fill.svg" mode="aspectFit" />
+          <image class="burst-paw bp2" src="/assets/icons/paw-fill.svg" mode="aspectFit" />
+          <image class="burst-paw bp3" src="/assets/icons/paw-fill.svg" mode="aspectFit" />
+          <image class="burst-paw bp4" src="/assets/icons/paw-fill.svg" mode="aspectFit" />
+          <image class="burst-paw bp5" src="/assets/icons/paw-fill.svg" mode="aspectFit" />
+          <image class="burst-paw bp6" src="/assets/icons/paw-fill.svg" mode="aspectFit" />
+        </block>
         <view class="stamp photo-stamp anim-stamp">
           <text class="stamp-k">{{stampK}}</text>
           <text class="stamp-v">{{stampV}}</text>

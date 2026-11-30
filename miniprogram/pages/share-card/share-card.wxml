@@ -47,7 +47,7 @@
   <block wx:elif="{{ready && fallbackName}}">
     <view class="card paper anim-rise">
       <view class="pic">
-        <image class="pic-img" src="/assets/illus/cat-cutout-border.png" mode="aspectFit" />
+        <image class="pic-img" src="/assets/art/cat-sit.svg" mode="aspectFit" />
       </view>
       <view class="h2 name">{{fallbackName}}</view>
       <view class="tiny meta-tip">进入小程序就能看到它的贴纸</view>

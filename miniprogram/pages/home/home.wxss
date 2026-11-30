@@ -302,3 +302,11 @@
   font-size: var(--font-sm);
   color: var(--color-text-2);
 }
+
+/* 拍完第一只猫回到首页的欢迎条 */
+.welcome {
+  margin: var(--space-3) 0 0;
+  padding: 18rpx 24rpx;
+  font-size: var(--font-md);
+  text-align: center;
+}

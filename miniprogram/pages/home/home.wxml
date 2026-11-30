@@ -11,7 +11,7 @@
   <view wx:if="{{isNewbie}}" class="first anim-rise">
     <view class="first-card paper">
       <view class="tape tape-left"></view>
-      <image class="first-sticker sticker tilt-l" src="/assets/illus/cat-cutout-border.png" mode="aspectFit" />
+      <image class="first-sticker tilt-l" src="/assets/art/cat-sit.svg" mode="aspectFit" />
       <view class="stamp first-stamp anim-stamp">
         <text class="stamp-k">遇见</text>
         <text class="stamp-v">今天</text>
@@ -27,6 +27,8 @@
   </view>
 
   <block wx:else>
+  <!-- 刚拍完第一只猫回到首页：一句欢迎，内容依次出现 -->
+  <view wx:if="{{justGraduated}}" class="welcome note anim-pop">你的手帐开始了，图鉴里能看到它</view>
   <!-- 今天 -->
   <view class="greet anim-rise">
     <view class="tiny">{{today}}</view>
