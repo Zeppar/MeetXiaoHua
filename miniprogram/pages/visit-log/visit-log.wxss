@@ -48,6 +48,14 @@
   line-height: 1.5;
 }
 
+.friends-entry {
+  margin-bottom: var(--space-3);
+}
+
+.ico-sky {
+  background: var(--color-sky-soft);
+}
+
 .tabs {
   display: flex;
   gap: var(--space-2);

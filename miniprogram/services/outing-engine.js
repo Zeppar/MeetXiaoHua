@@ -45,12 +45,27 @@ function defaultOuting() {
   }
 }
 
+/**
+ * 兜底：行程时间缺失或比现在还晚（旧数据、手机时间调过），按默认 4 小时算，免得猫一直回不来。
+ * 开始时间多往前推 1 分钟，保证这次就能往下走。
+ */
+function repairAwayTimes(outing) {
+  if (!isAway(outing)) return
+  const [start, duration] = outing.status === 'out'
+    ? ['leftAt', 'travelDuration']
+    : ['visitArriveAt', 'visitDuration']
+  const now = Date.now()
+  if (!(outing[duration] > 0)) outing[duration] = 4 * 60 * 60 * 1000
+  if (!(outing[start] > 0) || outing[start] > now + 60 * 1000) outing[start] = now - outing[duration] - 60 * 1000
+}
+
 function ensureUserOutingFields(user) {
   if (!user.settings) user.settings = defaultSettings()
   ;['allowMyCatOut', 'allowVisitors', 'showDistance'].forEach((k) => {
     if (user.settings[k] === undefined) user.settings[k] = true
   })
   if (!user.outing) user.outing = defaultOuting()
+  repairAwayTimes(user.outing)
   if (!user.fedDate) user.fedDate = ''
   return user
 }
@@ -165,7 +180,8 @@ function tickOwnerOuting(ctx) {
   }
   if (outing.status === 'home' && !tripCard.memorial && now - outing.homeSince >= outing.homeDuration) {
     outing.status = 'out'
-    outing.leftAt = now
+    // 用本该出门的时间，错过的阶段能一次补完
+    outing.leftAt = Math.min(now, outing.homeSince + outing.homeDuration)
     outing.travelDuration = randBetween(DURATIONS.travelMin, DURATIONS.travelMax)
     outing.pet = false
     outing.fed = false
@@ -178,11 +194,12 @@ function tickOwnerOuting(ctx) {
   // out → visiting
   if (outing.status === 'out' && now - outing.leftAt >= outing.travelDuration) {
     const picked = pickBehavior(outing.lastBehaviorIndex)
+    const arriveAt = Math.min(now, outing.leftAt + outing.travelDuration)
     outing.behaviorIndex = picked.index
     outing.behaviorText = picked.text
     outing.lastBehaviorIndex = picked.index
     outing.distanceKm = randomDistanceKm()
-    outing.visitArriveAt = now
+    outing.visitArriveAt = arriveAt
     outing.visitDuration = randBetween(DURATIONS.visitMin, DURATIONS.visitMax)
     outing.status = 'visiting'
 
@@ -192,8 +209,8 @@ function tickOwnerOuting(ctx) {
       behaviorText: outing.behaviorText,
       behaviorIndex: picked.index,
       distanceKm: outing.distanceKm,
-      arriveAt: now,
-      leaveAt: now + outing.visitDuration
+      arriveAt,
+      leaveAt: arriveAt + outing.visitDuration
     })
     outing.visitId = visit && visit._id
     outing.hostKey = visit && visit.hostKey
@@ -216,7 +233,7 @@ function tickOwnerOuting(ctx) {
       simulated: !!(visit && String(visit.hostOpenId || '').startsWith('mock_host_')),
       pet: !!outing.pet || !!(visit && visit.petByHost),
       fed: !!outing.fed || !!(visit && visit.fedByHost),
-      returnedAt: now,
+      returnedAt: Math.min(now, outing.visitArriveAt + outing.visitDuration),
       leftAt: outing.leftAt
     }
     outing.unreadReport = buildReport({ ...outing, pet: log.pet, fed: log.fed }, tripCard, settings.showDistance, log)

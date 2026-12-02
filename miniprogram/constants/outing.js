@@ -45,6 +45,7 @@ const COPY = {
   kmHouse: (km) => `${km} 千米外的小屋`,
   settingsOut: '允许我的猫出门散步',
   settingsVisit: '允许别人的猫来我的小屋串门',
+  settingsVisitTip: '来访时，对方能看到你家猫的名字和贴纸，也会记进他的猫友。关掉后，别人的猫友里只剩卡通形象',
   settingsDist: '在猫猫串门时显示大致距离',
   settingsDistTip: '距离为千米级模糊位置，不会显示精确坐标',
   historyEntry: (n) => `🐾 出门记录（${n}）`,

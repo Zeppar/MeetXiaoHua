@@ -1,30 +1,108 @@
-<view class="page page-sub friend-page">
+<view class="page page-sub">
   <view class="head anim-rise">
-    <view class="h2">好朋咪图鉴</view>
-    <view class="caption mt-1">出门遇见的猫友，都会被好好记住</view>
+    <view class="h2">猫友</view>
+    <view class="caption mt-1">它们在外面认识的朋友</view>
   </view>
-  <view wx:if="{{ready && groups.length}}">
-    <view wx:for="{{groups}}" wx:key="cardId" class="friend-group">
-      <view class="group-title">和{{item.catName}}的猫友</view>
-      <view wx:for="{{item.friends}}" wx:for-item="friend" wx:key="_id" class="friend-card" data-id="{{friend._id}}" bindtap="onOpenCircle">
-        <image class="friend-avatar" src="{{friend.friend.image || '/assets/art/cat-sit.svg'}}" mode="aspectFit" />
-        <view class="friend-main">
-          <view class="friend-title">{{friend.friend.name || friend.friend.breed || '新朋友'}}<text wx:if="{{friend.isClose}}" class="friend-badge">好朋咪</text></view>
-          <view class="friend-meta">{{friend.friend.breed}} · 相遇 {{friend.encounters}} 次</view>
-          <view class="progress"><view class="progress-inner" style="width: {{friend.percent}}%;"></view></view>
-          <view class="friend-meta">{{friend.nextHint}}</view>
+
+  <block wx:if="{{ready && groups.length}}">
+    <view wx:for="{{groups}}" wx:key="cardId" class="group">
+      <view class="section-title group-title">{{item.catName}}的猫友</view>
+      <view
+        wx:for="{{item.friends}}"
+        wx:for-item="friend"
+        wx:key="_id"
+        class="friend paper"
+        hover-class="tap-press"
+        data-id="{{friend._id}}"
+        bindtap="onOpenFriend"
+      >
+        <view class="avatar">
+          <image
+            class="avatar-img sticker tilt-l {{friend.state === 'gone' ? 'faded' : ''}}"
+            src="{{broken[friend._id] ? friend.fallback : friend.image}}"
+            mode="aspectFit"
+            data-id="{{friend._id}}"
+            binderror="onImageError"
+          />
         </view>
-        <view class="arrow">›</view>
+        <view class="grow">
+          <view class="row gap-2">
+            <text class="h3 ellipsis name">{{friend.name}}</text>
+            <text wx:if="{{friend.isClose}}" class="seal seal-blush">好朋咪</text>
+          </view>
+          <view class="meta">{{friend.firstLabel}} 认识 · 相遇 {{friend.encounters}} 次</view>
+          <view class="paws">
+            <image
+              wx:for="{{friend.paws}}"
+              wx:for-item="on"
+              wx:key="index"
+              class="paw {{on ? '' : 'paw-off'}}"
+              src="/assets/icons/paw-fill.svg"
+              mode="aspectFit"
+            />
+            <text class="hint">{{friend.hint}}</text>
+          </view>
+        </view>
+      </view>
+    </view>
+  </block>
+
+  <empty-state
+    wx:elif="{{ready && failed}}"
+    main="猫友没加载出来"
+    sub="看看网络，再试一次"
+    illus="/assets/art/empty-mail.svg"
+    button-text="重新加载"
+    bind:action="load"
+  />
+  <empty-state
+    wx:elif="{{ready}}"
+    main="还没有猫友"
+    sub="小猫出门做客时，会慢慢认识新朋友"
+    illus="/assets/art/empty-mail.svg"
+  />
+
+  <!-- 一位朋友的故事 -->
+  <view wx:if="{{selected}}" class="mask mask-bottom" catchtap="onCloseFriend" catchtouchmove="noop">
+    <view class="sheet-panel" catchtap="noop">
+      <view class="sheet-grip"></view>
+
+      <!-- 合影：相遇够次数才解锁 -->
+      <view class="photo {{selected.photoUnlocked ? 'photo-on' : ''}}">
+        <view wx:if="{{selected.photoUnlocked}}" class="tape tape-blush"></view>
+        <image class="photo-cat sticker tilt-l" src="{{selected.catImage}}" mode="aspectFit" />
+        <image
+          class="photo-cat sticker tilt-r {{selected.photoUnlocked ? '' : 'faded'}}"
+          src="{{broken[selected._id] ? selected.fallback : selected.image}}"
+          mode="aspectFit"
+        />
+        <view class="photo-text hand">{{selected.photoUnlocked ? selected.catName + ' 和 ' + selected.name + ' 的合影' : selected.hint}}</view>
+      </view>
+
+      <view class="row gap-2 sheet-name">
+        <text class="h3 ellipsis name">{{selected.name}}</text>
+        <text wx:if="{{selected.isClose}}" class="seal seal-blush">好朋咪</text>
+        <text wx:if="{{selected.simulated}}" class="tag tag-muted">故事角色</text>
+      </view>
+      <view class="meta">{{selected.breed}} · 第一次见面 {{selected.firstLabel}} · 上次 {{selected.lastLabel}}</view>
+      <view wx:if="{{selected.moment}}" class="moment hand">{{selected.moment}}</view>
+
+      <block wx:if="{{selected.others.length}}">
+        <view class="divider"></view>
+        <view class="meta">家里还有谁认识它</view>
+        <view wx:for="{{selected.others}}" wx:key="_id" class="row-between other">
+          <text>{{item.catName}}</text>
+          <text class="meta">{{item.isClose ? '好朋咪' : '正在熟悉'}} · 相遇 {{item.encounters}} 次</text>
+        </view>
+      </block>
+
+      <button class="btn-primary btn-block sheet-btn" bindtap="onCloseFriend">知道啦</button>
+      <view class="row center manage">
+        <text class="manage-btn" bindtap="onRemove">移除</text>
+        <text wx:if="{{!selected.simulated}}" class="manage-btn" bindtap="onReport">举报</text>
       </view>
     </view>
   </view>
-  <view wx:elif="{{ready}}" class="empty-wrap"><empty-state main="还没有猫友，等小猫下次出门认识新朋友吧" illus="/assets/art/empty-mail.svg" /></view>
-  <view wx:if="{{selected}}" class="mask" catchtap="onCloseCircle">
-    <view class="circle-sheet" catchtap="noop">
-      <view class="circle-head"><image src="{{selected.friend.image || '/assets/art/cat-sit.svg'}}" mode="aspectFit" /><view><view class="h3">{{selected.friend.name || selected.friend.breed}}的猫友圈</view><view class="friend-meta">和它关系好的猫</view></view></view>
-      <view wx:for="{{selected.circle}}" wx:key="_id" class="circle-row"><text>{{item.catName}}</text><text class="friend-meta">{{item.isClose ? '好朋咪' : '正在熟悉'}} · {{item.encounters}} 次相遇</text></view>
-      <view class="circle-close" bindtap="onCloseCircle">知道啦</view>
-    </view>
-  </view>
+
   <cat-loading show="{{pageLoading}}" text="正在翻找猫友记录…" />
 </view>

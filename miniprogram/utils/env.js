@@ -11,4 +11,19 @@ function isDevBuild() {
   }
 }
 
-module.exports = { isDevBuild }
+const OUTING_TEST_KEY = 'mxh_outing_test'
+
+/** 出门测试模式：只在开发版有效，开关存在本机 */
+function isOutingTest() {
+  try {
+    return isDevBuild() && !!wx.getStorageSync(OUTING_TEST_KEY)
+  } catch (e) {
+    return false
+  }
+}
+
+function setOutingTest(on) {
+  wx.setStorageSync(OUTING_TEST_KEY, on ? 1 : 0)
+}
+
+module.exports = { isDevBuild, isOutingTest, setOutingTest }

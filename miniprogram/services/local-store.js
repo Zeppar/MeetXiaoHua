@@ -5,7 +5,7 @@
 const { WHITELIST, CAT_BREEDS, UNKNOWN_LABEL, CONFIDENCE_THRESHOLD } = require('../constants/breeds')
 const { clampText, cardDisplayName } = require('../utils/format')
 const outingEngine = require('./outing-engine')
-const { catSnapshot, encounter, publicRelation, pickOutcome } = require('../utils/cat-friends')
+const { pickStoryFriend, encounter, metFriend, publicRelation, pickOutcome } = require('../utils/cat-friends')
 const careEngine = require('./care-engine')
 const { normalizeMateIds, roomOccupancy, ROOM_CAPACITY } = require('../utils/room-mates')
 const { defaultLayout, serializeLayout } = require('../constants/furniture')
@@ -275,6 +275,9 @@ function bindCloudOpenId(cloudOpenId) {
       if (l && l._openid === prev) l._openid = cloudOpenId
     })
     ;(db.breedReviews || []).forEach((r) => {
+      if (r && r._openid === prev) r._openid = cloudOpenId
+    })
+    ;(db.catFriends || []).forEach((r) => {
       if (r && r._openid === prev) r._openid = cloudOpenId
     })
     ;(db.visitLogs || []).forEach((l) => {
@@ -560,16 +563,13 @@ function enrichReleasedStatus(db, item) {
 
 /** 本地单用户：把外出猫投放到「模拟邻居屋」，并偶尔生成访客猫 */
 function createVisitToHostLocal(db, ownerOpenId, payload) {
-  const known = db.catFriends.filter((r) => r._openid === ownerOpenId && r.myCardId === payload.guestCard._id && r.friend.simulated)
-  // 本地故事角色有固定身份，再次遇见会累积关系；不会冒充真实用户。
-  const storyCats = [
-    { _id: 'story_maituan', name: '麦团', breed: '橘猫', cutoutPath: '/assets/illus/map-cat-2.png' },
-    { _id: 'story_nuomi', name: '糯米', breed: '中华田园猫', cutoutPath: '/assets/art/cat-sit.svg' },
-    { _id: 'story_zhi', name: '芝麻', breed: '狸花猫', cutoutPath: '/assets/art/cat-shadow.svg' }
-  ]
-  const familiar = known.length && Math.random() < 0.65 ? known[Math.floor(Math.random() * known.length)] : null
-  const friend = familiar ? familiar.friend : Math.random() < 0.4
-    ? catSnapshot(storyCats[Math.floor(Math.random() * storyCats.length)], true) : null
+  // 故事角色有固定身份，再次遇见会累积关系；不会冒充真实用户。
+  const storyRows = db.catFriends.filter((r) =>
+    r._openid === ownerOpenId && r.myCardId === payload.guestCard._id && r.friend && r.friend.simulated)
+  const friend = pickStoryFriend(
+    storyRows.filter((r) => !r.hidden).map((r) => r.friendCardId),
+    storyRows.filter((r) => r.hidden).map((r) => r.friendCardId)
+  )
   const hostKey = `mock_host_${friend ? friend.cardId : uid('h')}`
   const visit = {
     _id: uid('visit'),
@@ -597,17 +597,23 @@ function createVisitToHostLocal(db, ownerOpenId, payload) {
     outcome: pickOutcome(friend)
   }
   if (friend) {
-    const relation = recordLocalFriend(db, ownerOpenId, payload.guestCard._id, hostKey, friend, visit._id, payload.arriveAt)
-    visit.friend = { ...friend, intimacy: relation.intimacy, isClose: relation.isClose }
+    visit.friend = metFriend(friend, recordLocalFriend(db, {
+      openid: ownerOpenId, myCardId: payload.guestCard._id, friendOwnerOpenId: hostKey, friend,
+      visitId: visit._id, now: payload.arriveAt, moment: { index: payload.behaviorIndex, side: 'guest' }
+    }))
   }
   db.visits.push(visit)
+  // 补记过去的行程时，邻居的互动也要一起补上
+  applyMockHostInteractions(db, Date.now())
   return visit
 }
 
-function recordLocalFriend(db, openid, myCardId, friendOwnerOpenId, friend, visitId, now) {
+function recordLocalFriend(db, payload) {
+  const { openid, myCardId, friend } = payload
   const index = db.catFriends.findIndex((r) => r._openid === openid && r.myCardId === myCardId && r.friendCardId === friend.cardId)
   const previous = index >= 0 ? db.catFriends[index] : null
-  const row = { ...encounter(previous, { openid, myCardId, friendOwnerOpenId, friend, visitId, now }), _id: previous ? previous._id : uid('friend') }
+  if (previous && previous.hidden) return previous
+  const row = { ...encounter(previous, payload), _id: previous ? previous._id : uid('friend') }
   if (index >= 0) db.catFriends[index] = row
   else db.catFriends.push(row)
   return row
@@ -666,11 +672,10 @@ function maybeSpawnMockVisitor(db, openid, now) {
 
   let releasedId = ''
   const homeIds = [user.displayCardId, ...(user.roomMateIds || [])].filter((id) => id && !(outingEngine.isAway(user.outing) && user.outing.cardId === id))
-  const closeFriends = db.catFriends.filter((r) => r._openid === openid && homeIds.includes(r.myCardId) && r.isClose && r.friend.simulated)
+  const closeFriends = db.catFriends.filter((r) => r._openid === openid && homeIds.includes(r.myCardId) && r.isClose && !r.hidden && r.friend && r.friend.simulated)
   const familiar = closeFriends.length && Math.random() < 0.65 ? closeFriends[Math.floor(Math.random() * closeFriends.length)] : null
   if (familiar) {
     breed = familiar.friend.breed
-    cutoutPath = familiar.friend.image
     guestCardId = familiar.friendCardId
     ownerOpenId = familiar.friendOwnerOpenId
     behaviorText = `好朋咪「${familiar.friend.name || '小猫'}」来找老朋友玩啦。`
@@ -713,9 +718,12 @@ function maybeSpawnMockVisitor(db, openid, now) {
     releasedId
   }
   if (familiar) {
-    visit.friend = { ...familiar.friend, intimacy: familiar.intimacy, isClose: familiar.isClose }
+    visit.coat = familiar.friend.coat || null
     visit.outcome = 'friend'
-    recordLocalFriend(db, openid, familiar.myCardId, ownerOpenId, familiar.friend, visit._id, now)
+    visit.friend = metFriend(familiar.friend, recordLocalFriend(db, {
+      openid, myCardId: familiar.myCardId, friendOwnerOpenId: ownerOpenId, friend: familiar.friend,
+      visitId: visit._id, now, moment: { index: picked.index, side: 'host' }
+    }))
   }
   db.visits.push(visit)
   user._lastMockVisitorAt = now
@@ -739,6 +747,7 @@ async function releaseCard(cardId, cloudRelease, cloudRoom) {
   }
 
   if (idx >= 0) db.cards.splice(idx, 1)
+  db.catFriends = db.catFriends.filter((r) => !(r._openid === openid && r.myCardId === cardId))
   if (!Array.isArray(db.released)) db.released = []
   if (!db.released.some((item) => item.cardId === cardId && item.releasedBy === openid)) {
     db.released.unshift(cloudRelease || {
@@ -1270,19 +1279,71 @@ async function listCatFriends({ cardId } = {}) {
   const db = load()
   const openid = getOpenId()
   const owned = new Set(db.cards.filter((c) => c._openid === openid).map((c) => c._id))
-  return { friends: db.catFriends.filter((r) => r._openid === openid && owned.has(r.myCardId) && (!cardId || r.myCardId === cardId)).map(publicRelation) }
+  return {
+    friends: db.catFriends
+      .filter((r) => r._openid === openid && !r.hidden && owned.has(r.myCardId) && (!cardId || r.myCardId === cardId))
+      .map(publicRelation)
+  }
 }
 
-function mirrorCatFriends(friends) {
+/** 云端关系的 _id 是 64 位哈希，本机产生的是 friend_ 开头 */
+function isCloudRelation(row) {
+  return /^[0-9a-f]{64}$/.test(String((row && row._id) || ''))
+}
+
+/** 云端猫友镜像到本地；返回「本机已移除、云端还在」的记录，交给上层补一次云端移除 */
+function mirrorCatFriends(friends, cardId) {
   const db = load()
   const openid = getOpenId()
+  const before = JSON.stringify(db.catFriends)
+  const keyOf = (r) => `${r.myCardId}:${r.friendCardId}`
+  const keys = new Set(friends.map(keyOf))
+  db.catFriends = db.catFriends.filter((r) =>
+    r._openid !== openid || !isCloudRelation(r) || (cardId && r.myCardId !== cardId) || keys.has(keyOf(r)))
+  const pending = []
   friends.forEach((row) => {
-    const index = db.catFriends.findIndex((r) => r._openid === openid && r.myCardId === row.myCardId && r.friendCardId === row.friendCardId)
+    const index = db.catFriends.findIndex((r) => r._openid === openid && keyOf(r) === keyOf(row))
     const value = { ...row, _openid: openid }
     if (index < 0) db.catFriends.push(value)
     else db.catFriends[index] = { ...db.catFriends[index], ...value }
+    if (index >= 0 && db.catFriends[index].hidden) pending.push(db.catFriends[index])
+  })
+  if (before !== JSON.stringify(db.catFriends)) save(db)
+  return pending
+}
+
+async function removeCatFriend({ myCardId, friendCardId, report = '' } = {}) {
+  const db = load()
+  const openid = getOpenId()
+  db.catFriends.forEach((r) => {
+    if (r._openid !== openid || r.myCardId !== myCardId || r.friendCardId !== friendCardId) return
+    r.hidden = true
+    if (report) r.report = report
   })
   save(db)
+  return { ok: true }
+}
+
+/** 测试用：让出门的猫立刻走完剩下的行程回家 */
+async function debugReturnHome() {
+  const db = load()
+  const openid = getOpenId()
+  const outing = ensureUser(db, openid).outing
+  if (!outingEngine.isAway(outing)) throw new Error('现在没有猫在外面')
+  outing.lastAutoReportDay = ''
+  for (let i = 0; i < 3 && outingEngine.isAway(outing); i++) {
+    const now = Date.now()
+    if (outing.status === 'out') {
+      outing.leftAt = now - outing.travelDuration
+    } else {
+      outing.visitArriveAt = now - outing.visitDuration
+      const visit = db.visits.find((v) => v._id === outing.visitId)
+      if (visit) visit.leaveAt = now
+    }
+    runOutingTick(db, openid, now, { mockVisitors: false })
+  }
+  save(db)
+  return { ok: true }
 }
 
 /** 开发辅助：立刻推进出门阶段（仅本地） */
@@ -2026,5 +2087,8 @@ module.exports = {
   listOutingLogs,
   listCatFriends,
   mirrorCatFriends,
+  isCloudRelation,
+  removeCatFriend,
+  debugReturnHome,
   debugAdvanceOuting
 }

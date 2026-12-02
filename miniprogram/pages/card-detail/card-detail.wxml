@@ -125,7 +125,7 @@
       </view>
       <view class="list-row" hover-class="list-row-press" bindtap="onCatFriends">
         <view class="list-ico ico-sky"><image src="/assets/art/room-paw.svg" /></view>
-        <text class="list-title">猫友圈</text>
+        <text class="list-title">猫友</text>
         <text class="list-sub">这只猫认识的朋友</text>
         <view class="list-arrow"></view>
       </view>

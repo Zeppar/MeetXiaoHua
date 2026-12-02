@@ -15,8 +15,11 @@
       <view class="list-title">{{outLabel}}</view>
       <switch checked="{{allowMyCatOut}}" color="#7cc6a4" bindchange="onToggleOut" />
     </view>
-    <view class="list-row">
-      <view class="list-title">{{visitLabel}}</view>
+    <view class="list-row set-row-tall">
+      <view class="grow">
+        <view class="list-title">{{visitLabel}}</view>
+        <view class="list-sub set-tip">{{visitTip}}</view>
+      </view>
       <switch checked="{{allowVisitors}}" color="#7cc6a4" bindchange="onToggleVisit" />
     </view>
     <view class="list-row set-row-tall">
@@ -25,6 +28,23 @@
         <view class="list-sub set-tip">{{distTip}}</view>
       </view>
       <switch checked="{{showDistance}}" color="#7cc6a4" bindchange="onToggleDist" />
+    </view>
+    <!-- 只在开发版出现 -->
+    <view wx:if="{{showTest}}" class="list-row set-row-tall">
+      <view class="grow">
+        <view class="list-title">测试模式</view>
+        <view class="list-sub set-tip">小屋的「出门中」旁边多一个「立刻回来」，只有开发版能看到</view>
+      </view>
+      <switch checked="{{outingTest}}" color="#7cc6a4" bindchange="onToggleTest" />
+    </view>
+  </view>
+
+  <view class="list friends-entry">
+    <view class="list-row" hover-class="list-row-press" bindtap="onCatFriends">
+      <view class="list-ico ico-sky"><image src="/assets/art/room-paw.svg" /></view>
+      <text class="list-title">猫友</text>
+      <text class="list-sub">它们在外面认识的朋友</text>
+      <view class="list-arrow"></view>
     </view>
   </view>
 

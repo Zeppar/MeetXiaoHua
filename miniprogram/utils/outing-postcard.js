@@ -1,4 +1,5 @@
 const { BEHAVIORS } = require('../constants/outing')
+const { friendImage: friendImageOf } = require('./friend-image')
 
 // 与出门行为对应。文字不使用「你家」，主人和接待方回看时都能读懂。
 const MOMENTS = [
@@ -12,6 +13,23 @@ const MOMENTS = [
   '它舒舒服服地趴了下来，眼睛慢慢眯成一条线。'
 ]
 
+/** 小屋里怎么说这趟出门：带回朋友消息 / 空手溜达 / 明信片 */
+function reportCopy(outcome) {
+  if (outcome === 'friend') {
+    return { title: '它回来了，在外面见到了朋友', sub: '听听它们做了什么', open: '看看它的朋友', back: '有朋友的消息', close: '记住啦' }
+  }
+  if (outcome === 'stroll') {
+    return { title: '它溜达回来啦', sub: '看看它这趟去了哪儿', open: '看看它去了哪儿', back: '它溜达回来啦', close: '知道啦' }
+  }
+  return { title: '它回来了，带回一张明信片', sub: '看看它这趟去了哪儿', open: '看看明信片', back: '有一张新明信片', close: '收下明信片' }
+}
+
+/** 第一次见 / 又遇见 / 好朋咪（旧记录没有次数，用亲密度判断） */
+function meetLabel(friend) {
+  if (friend.isClose) return '好朋咪'
+  return friend.encounters > 1 || friend.intimacy > 12 ? '又遇见了' : '新朋友'
+}
+
 function formatOutingPostcard(entry, options = {}) {
   if (!entry) return null
   const behavior = entry.behaviorLine || entry.behaviorText || ''
@@ -20,8 +38,7 @@ function formatOutingPostcard(entry, options = {}) {
   if (entry.pet) parts.push('它舒服地挨了几下摸摸。')
   if (entry.fed) parts.push('还蹭到了一颗猫粮。')
   if (entry.adopted) parts.push('这次，它的卡片被人收下了。')
-  if (entry.outcome === 'friend' && !entry.friend) parts.push('它遇见了一位新朋友，已经把这段相遇收进了好朋咪图鉴。')
-  if (entry.outcome === 'stroll') parts.push('这次没有带回明信片或新朋友，只是出门溜达了一圈，平安回来啦。')
+  if (entry.outcome === 'stroll') parts.push('这趟没写明信片，带着一身太阳的味道回来啦。')
   if (entry.outcome === 'postcard') parts.push('它把沿途的小见闻写成了一张明信片带回来。')
   // 它的地盘：用模糊过的相遇地点，给出门找它一个理由
   if (entry.territory && !options.inbound) parts.push(`听说它最近常在「${entry.territory}」一带出没，出门时留意一下。`)
@@ -32,12 +49,10 @@ function formatOutingPostcard(entry, options = {}) {
   const friend = entry.friend
   let friendImage = ''
   let friendCaption = ''
-  if (friend && friend.image) {
-    friendImage = friend.image
-    const label = options.inbound ? '它和你家的小猫交了朋友' : friend.isClose ? '好朋咪' : '新朋友'
+  if (friend && (friend.name || friend.breed || friend.image)) {
+    friendImage = friendImageOf(friend)
+    const label = options.inbound ? '它和你家的小猫交了朋友' : meetLabel(friend)
     friendCaption = `${label}「${friend.name || friend.breed || '小猫'}」${friend.simulated ? ' · 故事角色' : ''}`
-  } else if (friend && (friend.name || friend.breed)) {
-    friendCaption = `新朋友「${friend.name || friend.breed}」已加入好朋咪图鉴`
   }
 
   return {
@@ -47,8 +62,9 @@ function formatOutingPostcard(entry, options = {}) {
     friendImage,
     friendCaption,
     outcome: entry.outcome || (friend ? 'friend' : 'postcard'),
+    copy: reportCopy(entry.outcome || (friend ? 'friend' : 'postcard')),
     simulated: !!entry.simulated
   }
 }
 
-module.exports = { formatOutingPostcard }
+module.exports = { formatOutingPostcard, MOMENTS }

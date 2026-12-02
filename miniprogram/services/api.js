@@ -1259,16 +1259,40 @@ async function listCatFriends(payload = {}) {
   try {
     const result = await callCloud('listCatFriends', payload)
     if (!result || !Array.isArray(result.friends)) return localRes
-    local.mirrorCatFriends(result.friends)
+    // 本机移除过、当时没同步上的：继续隐藏，并补一次云端移除
+    const pending = local.mirrorCatFriends(result.friends, payload.cardId)
+    pending.forEach((row) => {
+      callCloud('removeCatFriend', { myCardId: row.myCardId, friendCardId: row.friendCardId, report: row.report || '' })
+        .catch((e) => console.warn('[api] retry removeCatFriend fail', e))
+    })
+    const keyOf = (row) => `${row.myCardId}:${row.friendCardId}`
+    const removed = new Set(pending.map(keyOf))
     const rows = new Map()
-    ;[...localRes.friends, ...result.friends].forEach((row) => {
-      rows.set(`${row.myCardId}:${row.friendCardId}`, row)
+    ;[...localRes.friends.filter((row) => !local.isCloudRelation(row)), ...result.friends].forEach((row) => {
+      if (!removed.has(keyOf(row))) rows.set(keyOf(row), row)
     })
     return { friends: [...rows.values()] }
   } catch (e) {
     console.warn('[api] cloud listCatFriends fail, use local', e)
     return localRes
   }
+}
+
+/** 移除（可同时举报）猫友：本地先隐藏，云端失败会在下次打开猫友页时补上 */
+async function removeCatFriend({ myCardId, friendCardId, report = '' }) {
+  const payload = { myCardId, friendCardId, report }
+  return dualWrite({
+    action: 'removeCatFriend',
+    localWrite: () => local.removeCatFriend(payload),
+    cloudPayload: payload
+  })
+}
+
+/** 测试模式：出门的猫立刻回家。云端的猫由云函数推进，只存在本机的猫走本地 */
+async function debugReturnHome(cardId) {
+  return useCloud && !String(cardId || '').startsWith('card_')
+    ? callCloud('debugReturnHome')
+    : local.debugReturnHome()
 }
 
 async function listVisitLogs(payload = {}) {
@@ -1580,6 +1604,8 @@ module.exports = {
   dismissLeftTrace,
   listOutingLogs,
   listCatFriends,
+  removeCatFriend,
+  debugReturnHome,
   listVisitLogs,
   debugAdvanceOuting
 }

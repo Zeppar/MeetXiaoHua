@@ -114,7 +114,7 @@
     <view class="row gap-2">
       <view class="grow">
         <view class="h3">它回来了</view>
-        <view class="caption mt-1 hand">带回一张明信片，去小屋看看它去了哪儿</view>
+        <view class="caption mt-1 hand">去小屋看看它这趟去了哪儿</view>
       </view>
       <view class="stamp report-stamp">
         <text class="stamp-k">寄自</text>

@@ -3,6 +3,8 @@ const copy = require('../../constants/copy')
 const { COPY } = require('../../constants/outing')
 const { formatDateTime } = require('../../utils/format')
 const pageLoad = require('../../utils/page-load')
+const nav = require('../../utils/navigate')
+const { isDevBuild, isOutingTest, setOutingTest } = require('../../utils/env')
 const { formatOutingPostcard } = require('../../utils/outing-postcard')
 
 /** 展示用：从「3.2 千米外的小屋」里取出数字，放进距离邮戳；关了距离则为空 */
@@ -33,6 +35,9 @@ Page({
     showDistance: true,
     outLabel: COPY.settingsOut,
     visitLabel: COPY.settingsVisit,
+    visitTip: COPY.settingsVisitTip,
+    showTest: isDevBuild(),
+    outingTest: isOutingTest(),
     distLabel: COPY.settingsDist,
     distTip: COPY.settingsDistTip
   },
@@ -103,6 +108,16 @@ Page({
 
   onToggleVisit(e) {
     this.saveSetting({ allowVisitors: !!e.detail.value })
+  },
+
+  onToggleTest(e) {
+    const on = !!e.detail.value
+    setOutingTest(on)
+    this.setData({ outingTest: on })
+  },
+
+  onCatFriends() {
+    nav.navigateTo(this, '/pages/cat-friends/cat-friends')
   },
 
   onToggleDist(e) {

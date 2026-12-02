@@ -47,13 +47,9 @@ module.exports = { km: km, clean: clean };
         </block>
       </view>
       <view class="tools">
-        <view class="tool" hover-class="tap-press" bindtap="onVisitLog" aria-role="button" aria-label="猫猫出门记录">
+        <view class="tool" hover-class="tap-press" bindtap="onVisitLog" aria-role="button" aria-label="猫猫出门记录和猫友">
           <view class="tool-ico"><image class="tool-img" src="/assets/art/room-outing.svg" mode="aspectFit" /></view>
           <text class="tool-label">出门</text>
-        </view>
-        <view class="tool" hover-class="tap-press" bindtap="onCatFriends" aria-role="button" aria-label="好朋咪图鉴">
-          <view class="tool-ico"><image class="tool-img" src="/assets/art/room-paw.svg" mode="aspectFit" /></view>
-          <text class="tool-label">猫友</text>
         </view>
         <view
           wx:if="{{hasDisplay}}"
@@ -119,6 +115,7 @@ module.exports = { km: km, clean: clean };
           </view>
           <text class="away-sub">{{outHint}}</text>
         </view>
+        <view wx:if="{{outingTest}}" class="away-test" hover-class="tap-press" catchtap="onDebugReturn">立刻回来</view>
       </view>
 
       <view class="stage">
@@ -274,11 +271,11 @@ module.exports = { km: km, clean: clean };
         <view class="focus-head">
           <image class="focus-ico" src="/assets/art/room-letter.svg" mode="aspectFit" />
           <view class="focus-text">
-            <view class="focus-title">它回来了，带回一张明信片</view>
-            <view class="focus-sub">看看它这趟去了哪儿</view>
+            <view class="focus-title">{{report.postcard.copy.title}}</view>
+            <view class="focus-sub">{{report.postcard.copy.sub}}</view>
           </view>
         </view>
-        <button class="btn-primary btn-block focus-main" bindtap="onOpenReport">看看明信片</button>
+        <button class="btn-primary btn-block focus-main" bindtap="onOpenReport">{{report.postcard.copy.open}}</button>
         <view wx:if="{{hasDisplay}}" class="focus-switch" hover-class="tap-press" bindtap="onFocusCare">照顾小猫 ›</view>
       </view>
 
@@ -326,7 +323,7 @@ module.exports = { km: km, clean: clean };
           class="focus-back {{showRing ? 'keep-space' : ''}}"
           hover-class="tap-press"
           bindtap="onFocusEvent"
-        >‹ {{unreadBadge ? '有一张新明信片' : '有猫在串门'}}</view>
+        >‹ {{unreadBadge ? report.postcard.copy.back : '有猫在串门'}}</view>
         <!-- 只看一个亲密度：真实再遇见涨得多，小屋里摸摸喂喂涨一点 -->
         <view class="bond-line">
           <image class="bond-ico" src="/assets/art/room-mood.svg" mode="aspectFit" />
@@ -454,7 +451,7 @@ module.exports = { km: km, clean: clean };
       <view class="card-title">{{fmt.clean(report.title)}}</view>
       <view class="card-line">{{report.distanceLine}}</view>
       <outing-postcard postcard="{{report.postcard}}" />
-      <button class="btn-primary btn-block card-btn" bindtap="onDismissReport">收下明信片</button>
+      <button class="btn-primary btn-block card-btn" bindtap="onDismissReport">{{report.postcard.copy.close}}</button>
       <button class="btn-ghost btn-block card-share" open-type="share" data-kind="postcard">分享给朋友</button>
     </view>
   </view>

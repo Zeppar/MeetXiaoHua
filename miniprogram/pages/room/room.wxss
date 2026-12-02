@@ -175,6 +175,18 @@
 }
 
 /* —— 出门中 —— */
+/* 测试模式按钮：便签黄，和正式按钮区分开 */
+.away-test {
+  flex-shrink: 0;
+  padding: 12rpx 18rpx;
+  border-radius: var(--radius-sm);
+  background: var(--color-note);
+  border: 2rpx dashed var(--color-muted);
+  font-size: var(--font-xs);
+  font-weight: 700;
+  color: var(--color-title);
+}
+
 .away {
   display: flex;
   align-items: center;

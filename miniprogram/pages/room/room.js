@@ -1,5 +1,5 @@
 const api = require('../../services/api')
-const { isDevBuild } = require('../../utils/env')
+const { isDevBuild, isOutingTest } = require('../../utils/env')
 const cache = require('../../services/storage-cache')
 const copy = require('../../constants/copy')
 const { BACKGROUNDS, isUnlocked, getUnlockNeed } = require('../../constants/backgrounds')
@@ -120,6 +120,8 @@ Page({
     debugForceHasCat: null,
     debugLabel: 'DEBUG 真实',
     showDebugUi: false,
+    /** 测试模式：出门条上显示「立刻回来」 */
+    outingTest: false,
     pageLoading: false,
     loadingText: copy.tips.pageLoading,
     ready: false,
@@ -197,6 +199,7 @@ Page({
     if (typeof this.getTabBar === 'function' && this.getTabBar()) {
       this.getTabBar().setData({ selected: 2 })
     }
+    this.setData({ outingTest: isOutingTest() })
     if (this.data.debugForceHasCat === false) {
       this.setData({ debugForceHasCat: null, debugLabel: this.debugLabelOf(null) })
     }
@@ -222,7 +225,7 @@ Page({
     const report = this.data.report
     if (kind === 'postcard' && report) {
       const base = {
-        title: report.distanceLine || '我的猫出门回来，带回一张明信片',
+        title: report.distanceLine || '我的猫出门回来啦',
         path: '/pages/home/home'
       }
       if (!report.cardId) return base
@@ -449,7 +452,7 @@ Page({
   _visitorView(visitor) {
     if (!visitor) return visitor
     const cartoon = this._roomStyle !== 'photo' && catAvatar.avatarUri(visitor.coat)
-    return { ...visitor, image: cartoon || visitor.cutoutPath || '' }
+    return { ...visitor, image: cartoon || visitor.cutoutPath || catAvatar.avatarUri(visitor.coat) || '' }
   },
 
   /** 切换卡通 / 真猫：本机立刻生效，同时双写到用户资料（本地先写、云端同步） */
@@ -1048,10 +1051,6 @@ Page({
     nav.navigateTo(this, '/pages/visit-log/visit-log')
   },
 
-  onCatFriends() {
-    nav.navigateTo(this, '/pages/cat-friends/cat-friends')
-  },
-
   onChangeBg() {
     this.setData({
       showBgPanel: true,
@@ -1181,6 +1180,23 @@ Page({
     } catch (e) {
       console.warn('[room] save furniture fail', e)
     }
+  },
+
+  /** 测试模式：让出门的猫立刻回家 */
+  async onDebugReturn() {
+    if (this._debugReturning) return
+    this._debugReturning = true
+    wx.showLoading({ title: '正在叫它回来', mask: true })
+    let error = ''
+    try {
+      await api.debugReturnHome(this.data.outingCardId)
+    } catch (e) {
+      error = (e && e.message) || '没叫回来，再试一次'
+    }
+    wx.hideLoading()
+    this._debugReturning = false
+    if (error) wx.showModal({ title: '没叫回来', content: error, showCancel: false })
+    this.refresh()
   },
 
   async onDebugAdvance() {
