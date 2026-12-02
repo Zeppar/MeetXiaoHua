@@ -248,6 +248,10 @@ Page({
     nav.navigateTo(this, `/pages/outing-history/outing-history?id=${this.cardId}`)
   },
 
+  onCatFriends() {
+    nav.navigateTo(this, `/pages/cat-friends/cat-friends?id=${this.cardId}`)
+  },
+
   /** 记下这里：用户点了才申请定位（拒绝过就引导去设置） */
   async onPlaceHere() {
     if (this._placing) return

@@ -7,12 +7,18 @@
   3. 主区域清理 + 白边在这里用 numpy/scipy 做，小程序端不再跑 canvas 逐像素
   4. 少一跳 HTTP：小程序直接打这里
 
-依赖：pip install "rembg[cpu]" pillow numpy scipy   （有 N 卡用 rembg[gpu]）
+依赖：
+  CPU：pip install "rembg[cpu]" pillow numpy scipy
+  GPU（推荐，RTX + 驱动 CUDA≤12.7）：
+    pip install "onnxruntime-gpu[cuda,cudnn]==1.26.0" pillow numpy scipy rembg
+    # 1.27+ 默认 CUDA 13，需更新驱动；本机用 1.26 + cu12 即可
+  也可用：scripts/start-rembg-cpu.bat / scripts/start-rembg-gpu.bat
+  环境变量：REMBG_DEVICE、REMBG_MODEL、REMBG_TOKEN、CAT_REID_MODEL
 
 用法：
-  python scripts/rembg-server.py                     # 127.0.0.1:7001，小程序开发者工具用
-  python scripts/rembg-server.py --host 0.0.0.0      # 给云函数用（务必配 REMBG_TOKEN）
-  环境变量：REMBG_MODEL（默认 u2net）、REMBG_TOKEN（可选，鉴权）
+  python scripts/rembg-server.py --device cpu        # 强制 CPU
+  python scripts/rembg-server.py --device gpu        # 强制 GPU（优先 CUDA，其次 DirectML）
+  python scripts/rembg-server.py --device auto       # 有 GPU EP 用 GPU，否则 CPU（默认）
 
 接口：
   GET  /health
@@ -62,6 +68,77 @@ def resolve_model(name):
     return name if name in ALLOWED_MODELS else None
 
 
+def preload_cuda_dlls():
+    """把 pip 装的 nvidia-cuda/cudnn DLL 预加载进进程（Windows 必需，否则常看不到 CUDA EP）。"""
+    try:
+        import onnxruntime as ort
+
+        if not hasattr(ort, "preload_dlls"):
+            return
+        # directory="" → 从 site-packages/nvidia 加载
+        ort.preload_dlls(cuda=True, cudnn=True, msvc=True, directory="")
+        print("[rembg-server] preload_dlls(cuda/cudnn) ok", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[rembg-server] preload_dlls skip: {e}", flush=True)
+
+
+def available_ort_providers():
+    try:
+        import onnxruntime as ort
+
+        return list(ort.get_available_providers())
+    except Exception:  # noqa: BLE001
+        return ["CPUExecutionProvider"]
+
+
+def resolve_device(raw):
+    name = str(raw or "auto").strip().lower()
+    if name in ("cpu", "gpu", "auto"):
+        return name
+    return "auto"
+
+
+def resolve_providers(device):
+    """按 --device / REMBG_DEVICE 选择 ONNX providers。gpu 不可用时回退 cpu 并打印警告。
+
+    优先 CUDA（onnxruntime-gpu），其次 ROCm，再次 DirectML（onnxruntime-directml）。
+    """
+    device = resolve_device(device)
+    available = available_ort_providers()
+    has_cuda = "CUDAExecutionProvider" in available
+    has_rocm = "ROCMExecutionProvider" in available
+    has_dml = "DmlExecutionProvider" in available
+
+    def gpu_providers():
+        if has_cuda:
+            return ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        if has_rocm:
+            return ["ROCMExecutionProvider", "CPUExecutionProvider"]
+        if has_dml:
+            return ["DmlExecutionProvider", "CPUExecutionProvider"]
+        return None
+
+    if device == "cpu":
+        return "cpu", ["CPUExecutionProvider"], available
+    if device == "gpu":
+        providers = gpu_providers()
+        if providers:
+            return "gpu", providers, available
+        print(
+            "[rembg-server] 警告：请求 GPU，但当前无 CUDA/ROCm/DirectML。\n"
+            "  CUDA：pip install \"onnxruntime-gpu[cuda,cudnn]==1.26.0\"\n"
+            "  或 DirectML：pip install onnxruntime-directml\n"
+            "本次回退 CPU。",
+            flush=True,
+        )
+        return "cpu", ["CPUExecutionProvider"], available
+    # auto
+    providers = gpu_providers()
+    if providers:
+        return "gpu", providers, available
+    return "cpu", ["CPUExecutionProvider"], available
+
+
 DEFAULT_MODEL = resolve_model(os.environ.get("REMBG_MODEL", "u2net")) or "u2net"
 TOKEN = os.environ.get("REMBG_TOKEN", "")
 REID_MODEL = os.environ.get("CAT_REID_MODEL", "")
@@ -71,6 +148,12 @@ DEBUG_DIR = None  # --debug 时为 Path
 # 快模型没把握时自动改用的精细模型；设 REMBG_FALLBACK= （空）可关闭
 FALLBACK_MODEL = os.environ.get("REMBG_FALLBACK", "birefnet-general-lite")
 FALLBACK_RATIO = float(os.environ.get("REMBG_FALLBACK_RATIO", "0.25"))
+# 运行时由 main() 写入：cpu|gpu + providers 列表
+DEVICE = "cpu"
+PROVIDERS = ["CPUExecutionProvider"]
+AVAILABLE_PROVIDERS = available_ort_providers()
+# DirectML 上精修大模型容易 OOM（8007000E），仅 DML 时强制 CPU；CUDA 上精修走 GPU
+HEAVY_DML_CPU_MODELS = {"birefnet-general-lite", "bria-rmbg", "isnet-general-use"}
 
 # 白边参数：与 miniprogram/utils/cat-sticker.js 对齐（那边在 480 边长上 3~8px）
 STROKE_RATIO = 0.012
@@ -84,14 +167,50 @@ _session_lock = threading.Lock()
 _infer_lock = threading.Lock()
 
 
+def safe_err(exc):
+    """ORT/DirectML 异常信息常含本地编码字节，避免 str(e)/JSON 再炸一次。"""
+    try:
+        text = str(exc)
+    except Exception:  # noqa: BLE001
+        try:
+            text = repr(exc)
+        except Exception:  # noqa: BLE001
+            text = type(exc).__name__
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", "replace")
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def providers_for_model(model):
+    primary = list(PROVIDERS) if PROVIDERS else ["CPUExecutionProvider"]
+    if (
+        model in HEAVY_DML_CPU_MODELS
+        and primary
+        and primary[0] == "DmlExecutionProvider"
+    ):
+        return ["CPUExecutionProvider"]
+    return primary
+
+
 def get_session(model):
     with _session_lock:
         sess = _sessions.get(model)
         if sess is None:
             t = time.time()
-            sess = new_session(model)
+            providers = providers_for_model(model)
+            device_tag = "cpu" if providers == ["CPUExecutionProvider"] else DEVICE
+            sess = new_session(model, providers=providers)
             _sessions[model] = sess
-            print(f"[rembg-server] loaded {model} in {int((time.time() - t) * 1000)}ms", flush=True)
+            used = []
+            try:
+                used = list(sess.inner_session.get_providers())
+            except Exception:  # noqa: BLE001
+                used = providers
+            print(
+                f"[rembg-server] loaded {model} in {int((time.time() - t) * 1000)}ms"
+                f" device={device_tag} providers={used}",
+                flush=True,
+            )
         return sess
 
 
@@ -101,7 +220,7 @@ def get_reid_session():
         if _reid_session is None:
             from onnxruntime import InferenceSession
 
-            _reid_session = InferenceSession(REID_MODEL, providers=["CPUExecutionProvider"])
+            _reid_session = InferenceSession(REID_MODEL, providers=list(PROVIDERS))
         return _reid_session
 
 
@@ -348,7 +467,17 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         if path in ("/", "/health"):
-            self.send_json(200, {"ok": True, "models": sorted(_sessions.keys()), "default": DEFAULT_MODEL})
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "models": sorted(_sessions.keys()),
+                    "default": DEFAULT_MODEL,
+                    "device": DEVICE,
+                    "providers": list(PROVIDERS),
+                    "availableProviders": list(AVAILABLE_PROVIDERS),
+                },
+            )
             return
         self.send_json(404, {"ok": False, "message": "not found"})
 
@@ -397,8 +526,9 @@ class Handler(BaseHTTPRequestHandler):
             raw = read_upload(self)
             png, bordered, infer_ms, timing, uncertain = process(raw, model, border, alpha, allow_fallback, style)
         except Exception as e:  # noqa: BLE001
-            print("[rembg-server] fail", repr(e), flush=True)
-            self.send_json(500, {"ok": False, "message": str(e) or "rembg fail"})
+            msg = safe_err(e) or "rembg fail"
+            print("[rembg-server] fail", msg, flush=True)
+            self.send_json(500, {"ok": False, "message": msg})
             return
         total = int((time.time() - started) * 1000)
         print(f"[rembg-server] {model} border={int(bordered)} {len(png)}B total={total}ms | " + " | ".join(timing), flush=True)
@@ -429,12 +559,18 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def warmup(model):
-    sess = get_session(model)
-    sample = Path(__file__).with_name(".warmup.jpg")
-    img = Image.open(sample).convert("RGB") if sample.exists() else Image.new("RGB", (320, 320), (200, 180, 160))
-    t = time.time()
-    remove(img, session=sess)
-    print(f"[rembg-server] warmup {model} {int((time.time() - t) * 1000)}ms", flush=True)
+    try:
+        sess = get_session(model)
+        sample = Path(__file__).with_name(".warmup.jpg")
+        img = Image.open(sample).convert("RGB") if sample.exists() else Image.new("RGB", (320, 320), (200, 180, 160))
+        t = time.time()
+        remove(img, session=sess)
+        print(f"[rembg-server] warmup {model} {int((time.time() - t) * 1000)}ms", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[rembg-server] warmup {model} fail: {safe_err(e)}", flush=True)
+        # DirectML OOM 时清掉坏 session，下次按 providers_for_model 重载
+        with _session_lock:
+            _sessions.pop(model, None)
 
 
 def main():
@@ -442,9 +578,21 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=int(os.environ.get("REMBG_PORT", 7001)))
     ap.add_argument("--model", default=DEFAULT_MODEL)
+    ap.add_argument(
+        "--device",
+        default=os.environ.get("REMBG_DEVICE", "auto"),
+        choices=["auto", "cpu", "gpu"],
+        help="推理设备：cpu / gpu / auto（有 CUDA 用 GPU）。也可用环境变量 REMBG_DEVICE",
+    )
     ap.add_argument("--debug", action="store_true", help="把每次的输入/原始抠图/贴纸存到 scripts/.rembg-out/")
     args = ap.parse_args()
-    global DEBUG_DIR
+    global DEBUG_DIR, DEVICE, PROVIDERS, AVAILABLE_PROVIDERS, FALLBACK_MODEL
+    preload_cuda_dlls()
+    DEVICE, PROVIDERS, AVAILABLE_PROVIDERS = resolve_providers(args.device)
+    print(
+        f"[rembg-server] device={DEVICE} providers={PROVIDERS} available={AVAILABLE_PROVIDERS}",
+        flush=True,
+    )
     if args.debug:
         DEBUG_DIR = Path(__file__).with_name(".rembg-out")
         DEBUG_DIR.mkdir(exist_ok=True)
@@ -456,7 +604,6 @@ def main():
     if args.host not in ("127.0.0.1", "localhost") and not TOKEN:
         print("[rembg-server] 警告：对外监听但未设置 REMBG_TOKEN，任何人都能刷你的算力", flush=True)
     warmup(args.model)
-    global FALLBACK_MODEL
     if FALLBACK_MODEL and FALLBACK_MODEL not in sessions_names:
         print(f"[rembg-server] 兜底模型 {FALLBACK_MODEL} 不存在，已关闭兜底", flush=True)
         FALLBACK_MODEL = ""
@@ -465,7 +612,10 @@ def main():
         threading.Thread(target=warmup, args=(FALLBACK_MODEL,), daemon=True).start()
         print(f"[rembg-server] fallback={FALLBACK_MODEL} when faint>{FALLBACK_RATIO}", flush=True)
     server = ThreadingHTTPServer((args.host, args.port), Handler)
-    print(f"[rembg-server] http://{args.host}:{args.port}  model={args.model}", flush=True)
+    print(
+        f"[rembg-server] http://{args.host}:{args.port}  model={args.model}  device={DEVICE}",
+        flush=True,
+    )
     server.serve_forever()
 
 

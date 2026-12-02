@@ -1,0 +1,16 @@
+.friend-group { margin: 22rpx 0 32rpx; }
+.group-title { margin-bottom: 14rpx; color: #675343; font-size: 27rpx; font-weight: 600; }
+.friend-card { display: flex; align-items: center; gap: 18rpx; margin-bottom: 14rpx; padding: 18rpx; border-radius: 20rpx; background: #fff; box-shadow: 0 6rpx 24rpx #604b3012; }
+.friend-avatar { flex: none; width: 104rpx; height: 104rpx; border-radius: 16rpx; background: #f7f0e5; }
+.friend-main { flex: 1; min-width: 0; }
+.friend-title { color: #403329; font-size: 28rpx; font-weight: 600; }
+.friend-meta { margin-top: 6rpx; color: #938474; font-size: 21rpx; }
+.friend-badge { margin-left: 10rpx; padding: 4rpx 10rpx; border-radius: 20rpx; background: #e5f5df; color: #548450; font-size: 19rpx; }
+.progress { height: 8rpx; margin-top: 12rpx; overflow: hidden; border-radius: 8rpx; background: #f0e9de; }
+.progress-inner { height: 100%; border-radius: 8rpx; background: #8fbd7b; }
+.arrow { color: #b8a995; font-size: 40rpx; }
+.circle-sheet { position: absolute; right: 36rpx; bottom: 48rpx; left: 36rpx; padding: 28rpx; border-radius: 24rpx; background: #fffaf1; }
+.circle-head { display: flex; align-items: center; gap: 18rpx; padding-bottom: 20rpx; border-bottom: 1rpx solid #eee3d4; }
+.circle-head image { width: 92rpx; height: 92rpx; border-radius: 16rpx; background: #f2eadb; }
+.circle-row { display: flex; justify-content: space-between; padding: 20rpx 0; border-bottom: 1rpx solid #f0e8dd; color: #554738; font-size: 24rpx; }
+.circle-close { margin-top: 22rpx; padding: 18rpx; border-radius: 16rpx; background: #e7f3df; color: #456d3a; text-align: center; font-size: 26rpx; }

@@ -119,7 +119,12 @@
 
       <view class="preview-actions">
         <button class="btn-secondary" bindtap="onRetake">{{retakeText}}</button>
-        <button class="btn-primary" loading="{{checkingMatches}}" disabled="{{checkingMatches || saving}}" bindtap="onSaveStart">{{checkingMatches ? (firstSaving ? '正在收进手帐' : '正在查找旧猫卡') : saveText}}</button>
+        <button
+          class="btn-primary"
+          loading="{{checkingMatches}}"
+          disabled="{{checkingMatches || saving || result.breedPending || result.notCat || result.breed === '识别中…'}}"
+          bindtap="onSaveStart"
+        >{{result.notCat ? '不是猫，不能保存' : (checkingMatches ? (firstSaving ? '正在收进手帐' : '正在查找旧猫卡') : (result.breedPending || result.breed === '识别中…' ? '识别中…' : saveText))}}</button>
       </view>
     </view>
   </block>

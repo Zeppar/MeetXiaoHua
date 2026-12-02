@@ -58,3 +58,11 @@
   color: #74685b;
   font-size: 21rpx;
 }
+
+.postcard-friend-caption {
+  padding: 12rpx 16rpx;
+  border-radius: 12rpx;
+  background: #f2eadb;
+  color: #665541;
+  font-size: 23rpx;
+}

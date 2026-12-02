@@ -1253,6 +1253,24 @@ async function listOutingLogs(payload) {
   }
 }
 
+async function listCatFriends(payload = {}) {
+  const localRes = await local.listCatFriends(payload)
+  if (!useCloud) return localRes
+  try {
+    const result = await callCloud('listCatFriends', payload)
+    if (!result || !Array.isArray(result.friends)) return localRes
+    local.mirrorCatFriends(result.friends)
+    const rows = new Map()
+    ;[...localRes.friends, ...result.friends].forEach((row) => {
+      rows.set(`${row.myCardId}:${row.friendCardId}`, row)
+    })
+    return { friends: [...rows.values()] }
+  } catch (e) {
+    console.warn('[api] cloud listCatFriends fail, use local', e)
+    return localRes
+  }
+}
+
 async function listVisitLogs(payload = {}) {
   const localRes = await local.listVisitLogs(payload || {})
   if (!useCloud) return localRes
@@ -1561,6 +1579,7 @@ module.exports = {
   dismissReport,
   dismissLeftTrace,
   listOutingLogs,
+  listCatFriends,
   listVisitLogs,
   debugAdvanceOuting
 }

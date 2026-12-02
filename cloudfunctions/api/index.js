@@ -5,6 +5,8 @@
 const cloud = require('wx-server-sdk')
 const { normalizePhotoIdentity, appendIdentity } = require('./photo-identity')
 const security = require('./security')
+const { catSnapshot, encounter, publicRelation, pickOutcome } = require('./cat-friends')
+const { createHash } = require('crypto')
 
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV })
 const db = cloud.database()
@@ -970,13 +972,24 @@ function todayKey(now = Date.now()) {
 }
 
 // 明信片只带猫的立绘，和串门访客展示的信息范围一致。
-async function pickOutingFriend(tx, host) {
-  if (!host.displayCardId) return null
-  if (isAway(host.outing) && host.outing.cardId === host.displayCardId) return null
-  const resident = await readDocument(tx.collection('cards').doc(host.displayCardId))
-  if (!cardBelongsTo(resident, host._openid)) return null
-  const image = [resident.cutoutFileId, resident.cutoutPath].find((path) => /^cloud:\/\//.test(path || ''))
-  return image ? { image, kind: 'photo' } : null
+async function pickOutingFriend(tx, host, preferredId) {
+  const ids = [...new Set([preferredId, host.displayCardId, ...(host.roomMateIds || [])].filter(Boolean))]
+  const roomIds = [host.displayCardId, ...(host.roomMateIds || [])]
+  for (const id of ids) {
+    if (!roomIds.includes(id) || (isAway(host.outing) && host.outing.cardId === id)) continue
+    const resident = await readDocument(tx.collection('cards').doc(id))
+    if (cardBelongsTo(resident, host._openid) && !resident.memorial && !resident.mediaRisky) return catSnapshot(resident)
+  }
+  return null
+}
+
+async function recordCatFriend(tx, openid, myCardId, friendOwnerOpenId, friend, visitId, now) {
+  const id = createHash('sha256').update(JSON.stringify([openid, myCardId, friendOwnerOpenId, friend.cardId])).digest('hex')
+  const ref = tx.collection('cat_friends').doc(id)
+  const previous = await readDocument(ref)
+  const row = encounter(previous, { openid, myCardId, friendOwnerOpenId, friend, visitId, now })
+  if (row !== previous) await ref.set({ data: row })
+  return { ...row, _id: id }
 }
 
 function buildReport(outing, card, showDistance, log) {
@@ -986,7 +999,8 @@ function buildReport(outing, card, showDistance, log) {
   if (outing.pet) interactLine = '有人摸了摸它。'
   if (outing.fed) interactLine = outing.pet ? '有人摸了摸它。有人给了它一颗猫粮。' : '有人给了它一颗猫粮。'
   return {
-    title: '🐾 它回来了',
+    title: log.outcome === 'friend' ? '它带回了朋友的消息' : log.outcome === 'stroll' ? '它溜达回来啦' : '它带回了明信片',
+    outcome: log.outcome,
     distanceLine: `${card.name || '你的' + ((['待识别', '识别中…', '未知小动物'].indexOf(breed) >= 0 ? '' : breed) || '小猫')}去了一趟「${distLabel}」`,
     behaviorLine: outing.behaviorText || '',
     interactLine,
@@ -1551,13 +1565,27 @@ async function getShareQrCode(openid, { shareId, envVersion } = {}) {
   return { image: Buffer.from(res.buffer).toString('base64'), contentType: res.contentType || 'image/png' }
 }
 
-async function pickVisitHost(excludeOpenId) {
+async function pickVisitHost(excludeOpenId, guestCardId) {
+  const relations = await db.collection('cat_friends').where({ _openid: excludeOpenId, myCardId: guestCardId }).limit(100).get()
   const res = await db.collection('users').where({ 'settings.allowVisitors': true }).limit(50).get()
   const candidates = (res.data || []).filter((u) => u._openid !== excludeOpenId)
-  if (!candidates.length) return null
+  // 老朋友不受随机候选前 50 个用户的范围限制。
+  const friends = (relations.data || []).sort((a, b) => Number(b.isClose) - Number(a.isClose) || (b.lastMetAt || 0) - (a.lastMetAt || 0))
+  const preferred = []
+  if (Math.random() < 0.65) {
+    for (const relation of friends.slice(0, 10)) {
+      const { data = [] } = await db.collection('users').where({ _openid: relation.friendOwnerOpenId }).limit(1).get()
+      const host = data[0]
+      if (!host || host._openid === excludeOpenId || !host.settings || !host.settings.allowVisitors) continue
+      if (![host.displayCardId, ...(host.roomMateIds || [])].includes(relation.friendCardId)) continue
+      if (isAway(host.outing) && host.outing.cardId === relation.friendCardId) continue
+      preferred.push({ ...host, preferredFriendId: relation.friendCardId })
+    }
+  }
   // 过滤已有活跃访客的小屋
-  const shuffled = candidates.sort(() => Math.random() - 0.5)
+  const shuffled = [...preferred, ...candidates.sort(() => Math.random() - 0.5)]
   for (const host of shuffled) {
+    if ((host.outingVisitUntil || 0) > Date.now()) continue
     const active = await db.collection('visits').where({ hostOpenId: host._openid, status: 'active' }).count()
     if ((active.total || 0) === 0) return host
   }
@@ -1577,8 +1605,8 @@ function needsOutingTick(user, now) {
 
 async function advanceOuting(openid, user, now) {
   if (!needsOutingTick(user, now)) return user
-  const host = user.outing.status === 'out' ? await pickVisitHost(openid) : null
-  const meetsFriend = user.outing.status === 'out' && Math.random() < 0.3
+  const host = user.outing.status === 'out' ? await pickVisitHost(openid, user.outing.cardId) : null
+  const meetsFriend = user.outing.status === 'out' && Math.random() < 0.4
   return db.runTransaction(async (tx) => {
     const userRef = tx.collection('users').doc(user._id)
     const current = normalizeUser((await userRef.get()).data)
@@ -1607,25 +1635,34 @@ async function advanceOuting(openid, user, now) {
       const distanceKm = Math.round((0.5 + Math.random() * 7.5) * 10) / 10
       const visitDuration = randBetweenHours(2, 6)
       const currentHost = host ? await readDocument(tx.collection('users').doc(host._id)) : null
-      const visitingHost = currentHost && currentHost.settings && currentHost.settings.allowVisitors ? currentHost : null
+      const visitingHost = currentHost && currentHost.settings && currentHost.settings.allowVisitors && !(currentHost.outingVisitUntil > now) ? currentHost : null
       const hostOpenId = visitingHost ? visitingHost._openid : 'mock_' + openid
       let friend = null
-      if (meetsFriend) {
-        friend = visitingHost
-          ? await pickOutingFriend(tx, visitingHost)
-          : { name: '麦团', image: '/assets/illus/map-cat-2.png', kind: 'illustration' }
+      if (visitingHost && (meetsFriend || host.preferredFriendId)) {
+        friend = await pickOutingFriend(tx, visitingHost, host.preferredFriendId)
       }
+      const outcome = pickOutcome(friend)
       const added = await tx.collection('visits').add({
         data: {
           hostOpenId, ownerOpenId: openid, guestCardId: cardId,
           breed: card.breed || '小猫',
           name: card.name || '',
           cutoutPath: card.mediaRisky ? '' : card.cutoutFileId || card.cutoutPath || card.originalFileId || card.originalPath || '',
-          behaviorText: picked.text, behaviorIndex: picked.index, friend, coat: card.coat || null,
+          behaviorText: picked.text, behaviorIndex: picked.index, friend, outcome, coat: card.coat || null,
           distanceKm, arriveAt: now, leaveAt: now + visitDuration,
           status: 'active', petByHost: false, fedByHost: false, seenLeft: false
         }
       })
+      if (visitingHost) {
+        // 对主人文档的事务写入避免两个出门行程同时占用同一个小屋。
+        await tx.collection('users').doc(visitingHost._id).update({ data: { outingVisitUntil: now + visitDuration } })
+      }
+      if (friend) {
+        const relation = await recordCatFriend(tx, openid, cardId, hostOpenId, friend, added._id, now)
+        friend = { ...friend, intimacy: relation.intimacy, isClose: relation.isClose }
+        await tx.collection('visits').doc(added._id).update({ data: { friend } })
+        await recordCatFriend(tx, hostOpenId, friend.cardId, openid, catSnapshot(card), added._id, now)
+      }
       Object.assign(outing, {
         status: 'visiting', behaviorIndex: picked.index, behaviorText: picked.text,
         lastBehaviorIndex: picked.index, distanceKm, visitArriveAt: now, visitDuration,
@@ -1646,6 +1683,7 @@ async function advanceOuting(openid, user, now) {
         behaviorIndex: Number.isInteger(outing.behaviorIndex) ? outing.behaviorIndex : -1,
         catImage: card.cutoutFileId || card.cutoutPath || card.originalFileId || card.originalPath || '',
         friend: (ownVisit && ownVisit.friend) || null,
+        outcome: (ownVisit && ownVisit.outcome) || pickOutcome(ownVisit && ownVisit.friend),
         simulated: !!(ownVisit && ownVisit.hostOpenId === 'mock_' + openid),
         pet: !!outing.pet, fed: !!outing.fed, leftAt: outing.leftAt, returnedAt: now
       }
@@ -1837,6 +1875,24 @@ async function listOutingLogs(openid, { cardId }) {
   return { logs }
 }
 
+async function listCatFriends(openid, { cardId } = {}) {
+  if (cardId) {
+    const card = await readDocument(db.collection('cards').doc(cardId))
+    if (!cardBelongsTo(card, openid)) return { friends: [] }
+  }
+  const condition = { _openid: openid, ...(cardId ? { myCardId: cardId } : {}) }
+  const friends = []
+  let offset = 0
+  // 分页取完，避免好友图鉴只显示云数据库默认的前 100 条。
+  while (true) {
+    const { data = [] } = await db.collection('cat_friends').where(condition).orderBy('_id', 'asc').skip(offset).limit(100).get()
+    friends.push(...data.map(publicRelation))
+    if (data.length < 100) break
+    offset += data.length
+  }
+  return { friends }
+}
+
 async function listVisitLogs(openid, { direction } = {}) {
   if (direction !== 'outbound') {
     await expireHostVisits(openid, Date.now())
@@ -1898,7 +1954,7 @@ async function onMediaCheckResult(evt) {
 /** 用到的所有集合：新环境里缺哪个，第一次报「集合不存在」时一次性建好 */
 const ALL_COLLECTIONS = [
   'users', 'cards', 'memories', 'visits', 'visitLogs', 'outingLogs', 'released_cats',
-  'visit_invites', 'card_shares', 'usage_daily', 'breed_reviews', 'duels'
+  'visit_invites', 'card_shares', 'usage_daily', 'breed_reviews', 'duels', 'cat_friends'
 ]
 
 function isMissingCollection(e) {
@@ -2002,6 +2058,8 @@ async function runAction(action, event, openid) {
         return await dismissLeftTrace(openid, event)
       case 'listOutingLogs':
         return await listOutingLogs(openid, event)
+      case 'listCatFriends':
+        return await listCatFriends(openid, event)
       case 'listVisitLogs':
         return await listVisitLogs(openid, event)
       default:

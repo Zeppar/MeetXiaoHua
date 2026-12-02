@@ -8,5 +8,6 @@
     <image class="friend-photo" src="{{brokenFriendImage === postcard.friendImage ? '/assets/art/cat-shadow.svg' : postcard.friendImage}}" mode="aspectFit" data-src="{{postcard.friendImage}}" binderror="onFriendImageError" />
     <text>{{postcard.friendCaption}}</text>
   </view>
+  <view wx:elif="{{postcard.friendCaption}}" class="postcard-friend-caption">{{postcard.friendCaption}}</view>
   <text wx:if="{{postcard.simulated}}" class="postcard-source">小猫故事</text>
 </view>

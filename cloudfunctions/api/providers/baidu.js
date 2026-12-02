@@ -11,7 +11,8 @@ const {
   CONFIDENCE_THRESHOLD,
   pickBreedFromLabels,
   isCatName,
-  isDogName
+  isDogName,
+  isNonCatSubject
 } = require('../breed-map')
 
 let cachedToken = {
@@ -209,13 +210,18 @@ function toLabelList(results) {
 function inferPetType(labels) {
   let bestCat = 0
   let bestDog = 0
+  let bestNonCat = 0
   for (let i = 0; i < labels.length; i++) {
     const name = labels[i].Name
     const conf = labels[i].Confidence
+    if (isNonCatSubject(name)) bestNonCat = Math.max(bestNonCat, conf)
     if (isCatName(name)) bestCat = Math.max(bestCat, conf)
     if (isDogName(name)) bestDog = Math.max(bestDog, conf)
   }
-  if (bestCat >= 40 && bestCat >= bestDog) return { petName: 'cat', score: bestCat }
+  // 明确非动物/人像优先
+  if (bestNonCat >= 50 && bestNonCat > bestCat) return null
+  // 阈值放宽：百度对田园猫/花色常给 20～40% 的细分类名，以前 40 一刀切会误杀真猫
+  if (bestCat >= 18 && bestCat >= bestDog) return { petName: 'cat', score: bestCat }
   if (bestDog >= 40 && bestDog > bestCat) return { petName: 'dog', score: bestDog }
   return null
 }
@@ -330,6 +336,33 @@ async function recognizePet(input = {}) {
   }
 
   if (!inferred || inferred.petName !== 'cat') {
+    // 弱信号兜底：结果列表里出现猫名即认猫（避免阈值误杀田园猫）
+    let weakName = ''
+    let weakScore = 0
+    for (let i = 0; i < labels.length; i++) {
+      const name = labels[i].Name
+      const conf = Number(labels[i].Confidence) || 0
+      if (isCatName(name) && conf >= weakScore) {
+        weakName = name
+        weakScore = conf
+      }
+    }
+    if (weakName && weakScore >= 8) {
+      const mapped = pickBreedFromLabels(labels, 'cat')
+      const breed = mapped.breed && mapped.breed !== UNKNOWN_LABEL ? mapped.breed : '中华田园猫'
+      const raw = finishRaw(breed)
+      return {
+        ok: true,
+        breed,
+        confidence: Math.max(weakScore, mapped.confidence || 0, 8),
+        petType: 'cat',
+        location: null,
+        provider: 'baidu',
+        labels: raw.labels,
+        rawDebug: raw,
+        timing: raw.timing
+      }
+    }
     const raw = finishRaw('')
     return {
       ok: false,

@@ -5,6 +5,7 @@
 const { WHITELIST, CAT_BREEDS, UNKNOWN_LABEL, CONFIDENCE_THRESHOLD } = require('../constants/breeds')
 const { clampText, cardDisplayName } = require('../utils/format')
 const outingEngine = require('./outing-engine')
+const { catSnapshot, encounter, publicRelation, pickOutcome } = require('../utils/cat-friends')
 const careEngine = require('./care-engine')
 const { normalizeMateIds, roomOccupancy, ROOM_CAPACITY } = require('../utils/room-mates')
 const { defaultLayout, serializeLayout } = require('../constants/furniture')
@@ -35,6 +36,7 @@ function emptyDb() {
     duels: [],
     visits: [],
     outingLogs: [],
+    catFriends: [],
     visitLogs: [],
     released: [],
     breedReviews: []
@@ -53,6 +55,7 @@ function load() {
         duels: raw.duels || [],
         visits: raw.visits || [],
         outingLogs: raw.outingLogs || [],
+        catFriends: raw.catFriends || [],
         visitLogs: raw.visitLogs || [],
         released: raw.released || [],
         breedReviews: raw.breedReviews || []
@@ -557,7 +560,17 @@ function enrichReleasedStatus(db, item) {
 
 /** 本地单用户：把外出猫投放到「模拟邻居屋」，并偶尔生成访客猫 */
 function createVisitToHostLocal(db, ownerOpenId, payload) {
-  const hostKey = `mock_host_${uid('h')}`
+  const known = db.catFriends.filter((r) => r._openid === ownerOpenId && r.myCardId === payload.guestCard._id && r.friend.simulated)
+  // 本地故事角色有固定身份，再次遇见会累积关系；不会冒充真实用户。
+  const storyCats = [
+    { _id: 'story_maituan', name: '麦团', breed: '橘猫', cutoutPath: '/assets/illus/map-cat-2.png' },
+    { _id: 'story_nuomi', name: '糯米', breed: '中华田园猫', cutoutPath: '/assets/art/cat-sit.svg' },
+    { _id: 'story_zhi', name: '芝麻', breed: '狸花猫', cutoutPath: '/assets/art/cat-shadow.svg' }
+  ]
+  const familiar = known.length && Math.random() < 0.65 ? known[Math.floor(Math.random() * known.length)] : null
+  const friend = familiar ? familiar.friend : Math.random() < 0.4
+    ? catSnapshot(storyCats[Math.floor(Math.random() * storyCats.length)], true) : null
+  const hostKey = `mock_host_${friend ? friend.cardId : uid('h')}`
   const visit = {
     _id: uid('visit'),
     hostKey,
@@ -580,12 +593,24 @@ function createVisitToHostLocal(db, ownerOpenId, payload) {
     _mockAutoPetAt: payload.arriveAt + Math.floor((payload.leaveAt - payload.arriveAt) * (0.3 + Math.random() * 0.4)),
     _mockWillPet: Math.random() < 0.55,
     _mockWillFed: Math.random() < 0.35,
-    friend: Math.random() < 0.3
-      ? { name: '麦团', image: '/assets/illus/map-cat-2.png', kind: 'illustration' }
-      : null
+    friend,
+    outcome: pickOutcome(friend)
+  }
+  if (friend) {
+    const relation = recordLocalFriend(db, ownerOpenId, payload.guestCard._id, hostKey, friend, visit._id, payload.arriveAt)
+    visit.friend = { ...friend, intimacy: relation.intimacy, isClose: relation.isClose }
   }
   db.visits.push(visit)
   return visit
+}
+
+function recordLocalFriend(db, openid, myCardId, friendOwnerOpenId, friend, visitId, now) {
+  const index = db.catFriends.findIndex((r) => r._openid === openid && r.myCardId === myCardId && r.friendCardId === friend.cardId)
+  const previous = index >= 0 ? db.catFriends[index] : null
+  const row = { ...encounter(previous, { openid, myCardId, friendOwnerOpenId, friend, visitId, now }), _id: previous ? previous._id : uid('friend') }
+  if (index >= 0) db.catFriends[index] = row
+  else db.catFriends.push(row)
+  return row
 }
 
 function applyMockHostInteractions(db, now) {
@@ -640,7 +665,16 @@ function maybeSpawnMockVisitor(db, openid, now) {
   let fromReleased = false
 
   let releasedId = ''
-  if (released && released.status !== 'adopted') {
+  const homeIds = [user.displayCardId, ...(user.roomMateIds || [])].filter((id) => id && !(outingEngine.isAway(user.outing) && user.outing.cardId === id))
+  const closeFriends = db.catFriends.filter((r) => r._openid === openid && homeIds.includes(r.myCardId) && r.isClose && r.friend.simulated)
+  const familiar = closeFriends.length && Math.random() < 0.65 ? closeFriends[Math.floor(Math.random() * closeFriends.length)] : null
+  if (familiar) {
+    breed = familiar.friend.breed
+    cutoutPath = familiar.friend.image
+    guestCardId = familiar.friendCardId
+    ownerOpenId = familiar.friendOwnerOpenId
+    behaviorText = `好朋咪「${familiar.friend.name || '小猫'}」来找老朋友玩啦。`
+  } else if (released && released.status !== 'adopted') {
     breed = released.breed || breed
     cutoutPath = released.cutoutFileId || released.cutoutPath || released.originalPath || ''
     guestCardId = released.cardId || released._id || ''
@@ -658,12 +692,13 @@ function maybeSpawnMockVisitor(db, openid, now) {
     released.status = 'visiting'
   }
 
-  db.visits.push({
+  const visit = {
     _id: uid('visit'),
     hostKey: openid,
     hostOpenId: openid,
     ownerOpenId,
     guestCardId,
+    name: familiar ? familiar.friend.name : (released && released.name) || '',
     breed,
     cutoutPath,
     behaviorText,
@@ -676,7 +711,13 @@ function maybeSpawnMockVisitor(db, openid, now) {
     seenLeft: false,
     fromReleased,
     releasedId
-  })
+  }
+  if (familiar) {
+    visit.friend = { ...familiar.friend, intimacy: familiar.intimacy, isClose: familiar.isClose }
+    visit.outcome = 'friend'
+    recordLocalFriend(db, openid, familiar.myCardId, ownerOpenId, familiar.friend, visit._id, now)
+  }
+  db.visits.push(visit)
   user._lastMockVisitorAt = now
 }
 
@@ -1223,6 +1264,25 @@ async function listOutingLogs({ cardId }) {
       }
     })
   return { logs: list }
+}
+
+async function listCatFriends({ cardId } = {}) {
+  const db = load()
+  const openid = getOpenId()
+  const owned = new Set(db.cards.filter((c) => c._openid === openid).map((c) => c._id))
+  return { friends: db.catFriends.filter((r) => r._openid === openid && owned.has(r.myCardId) && (!cardId || r.myCardId === cardId)).map(publicRelation) }
+}
+
+function mirrorCatFriends(friends) {
+  const db = load()
+  const openid = getOpenId()
+  friends.forEach((row) => {
+    const index = db.catFriends.findIndex((r) => r._openid === openid && r.myCardId === row.myCardId && r.friendCardId === row.friendCardId)
+    const value = { ...row, _openid: openid }
+    if (index < 0) db.catFriends.push(value)
+    else db.catFriends[index] = { ...db.catFriends[index], ...value }
+  })
+  save(db)
 }
 
 /** 开发辅助：立刻推进出门阶段（仅本地） */
@@ -1964,5 +2024,7 @@ module.exports = {
   dismissReport,
   dismissLeftTrace,
   listOutingLogs,
+  listCatFriends,
+  mirrorCatFriends,
   debugAdvanceOuting
 }

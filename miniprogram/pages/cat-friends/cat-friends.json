@@ -1,0 +1,7 @@
+{
+  "navigationBarTitleText": "好朋咪图鉴",
+  "usingComponents": {
+    "empty-state": "/components/empty-state/empty-state",
+    "cat-loading": "/components/cat-loading/cat-loading"
+  }
+}

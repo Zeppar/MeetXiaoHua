@@ -1048,6 +1048,10 @@ Page({
     nav.navigateTo(this, '/pages/visit-log/visit-log')
   },
 
+  onCatFriends() {
+    nav.navigateTo(this, '/pages/cat-friends/cat-friends')
+  },
+
   onChangeBg() {
     this.setData({
       showBgPanel: true,

@@ -405,7 +405,8 @@ Page({
           provider: result.provider || '',
           refining,
           popSeq: 0,
-          refining,
+          breedPending: !!result.breedPending,
+          notCat: !!result.notCat,
           timing: timingView.lines,
           timingTotalText: timingView.totalText || `总耗时 ${formatMs(elapsed)}`
         }
@@ -454,6 +455,8 @@ Page({
 
             const cutoutPath = (sticker && sticker.cutoutPath) || tempPath
             // 立刻结束转圈；品种稍后回填
+            this._breedPending = true
+            this._notCat = false
             applyResult({
               ok: true,
               breed: '识别中…',
@@ -465,7 +468,9 @@ Page({
               refine: sticker && sticker.refine,
               provider: (sticker && sticker.provider) || 'rembg-local',
               hint: '贴纸已出，百度品种识别中…',
-              timing: timing.concat([`总耗时(抠图): ${rembgMs}ms`])
+              timing: timing.concat([`总耗时(抠图): ${rembgMs}ms`]),
+              breedPending: true,
+              notCat: false
             })
 
             const breedStart = Date.now()
@@ -479,14 +484,25 @@ Page({
                 // 用户已手动选品种：晚到的识别结果只回填 recognizedBreed，不覆盖手选
                 const manual = !!this.data.result.breedManual
                 const petType = String((cloud && cloud.petType) || '')
-                if (cloud && cloud.ok === false && petType && petType !== 'cat') {
-                  // 贴纸已出：非猫只改文案，不再打回 loading/失败页
-                  this.setData({
-                    ...(manual ? {} : { 'result.breed': '待识别' }),
-                    'result.hint': cloud.message || '未识别为猫，可点编辑改名'
-                  })
-                  return
-                }
+                const code = String((cloud && cloud.code) || '')
+                const breedMs = Date.now() - breedStart
+                const steps = (this.data.timingSteps || []).slice()
+                steps.push({ text: `百度品种识别: ${breedMs}ms` })
+
+                // 硬拦截只针对「明确非猫」（如狗）。
+                // 光 NO_CAT / 找不到猫咪 ≠ 一定是人：百度对不少真猫也会这样返回，
+                // 以前一刀切导致「明显是猫却不能保存」。
+                const labels = (cloud && cloud.labels) || []
+                const humanLike = labels.some((l) => {
+                  const n = String((l && (l.name || l.Name)) || '')
+                  const c = Number((l && (l.confidence != null ? l.confidence : l.Confidence)) || 0)
+                  return c >= 30 && /非动物|人物|人像|人脸|人体|行人|自拍/.test(n)
+                })
+                const notCat =
+                  !!(petType && petType !== 'cat') ||
+                  humanLike
+                this._breedPending = false
+                this._notCat = notCat
 
                 const recognized = !!(cloud && cloud.ok)
                 const breed = recognized
@@ -496,17 +512,25 @@ Page({
                   ? cloud.confidence || 0
                   : Number(cloud && cloud.confidence) || 0
                 const provider = (cloud && cloud.provider) || 'baidu'
-                const breedMs = Date.now() - breedStart
-                const steps = (this.data.timingSteps || []).slice()
-                steps.push({ text: `百度品种识别: ${breedMs}ms` })
+                const topLabel =
+                  labels[0] && (labels[0].name || labels[0].Name)
+                    ? `${labels[0].name || labels[0].Name}`
+                    : ''
+                if (topLabel) steps.push({ text: `识别top: ${topLabel}` })
                 this.setData({
                   timingSteps: steps,
-                  ...(manual ? {} : { 'result.breed': breed }),
+                  ...(manual ? {} : { 'result.breed': notCat ? '待识别' : breed }),
                   'result.recognizedBreed': recognized ? breed : '',
                   'result.confidence': confidence,
-                  'result.hint': recognized
-                    ? `百度识别 · 置信度 ${confidence}%`
-                    : '未识别到品种，可点编辑改名',
+                  'result.breedPending': false,
+                  'result.notCat': notCat,
+                  'result.hint': notCat
+                    ? (cloud && cloud.message) || '未识别为猫，请换一张猫的照片'
+                    : recognized
+                      ? `百度识别 · 置信度 ${confidence}%`
+                      : code === 'NO_CAT'
+                        ? '未识别到品种，可点编辑改名后保存'
+                        : '未识别到品种，可点编辑改名',
                   'result.provider': `${provider}+rembg`
                 })
               })
@@ -514,10 +538,15 @@ Page({
                 console.warn('[camera] breed only fail', e)
                 if (token !== this.recognizeToken) return
                 if (this.data.state !== 'preview' || !this.data.result) return
+                // 接口失败：允许待识别保存，避免真猫因网络/密钥问题被误杀
+                this._breedPending = false
+                this._notCat = false
                 this.setData({
                   ...(this.data.result.breedManual ? {} : { 'result.breed': '待识别' }),
                   'result.recognizedBreed': '',
-                  'result.hint': '品种识别失败，可点编辑改名'
+                  'result.breedPending': false,
+                  'result.notCat': false,
+                  'result.hint': '品种识别失败，可点编辑改名后保存'
                 })
               })
           })
@@ -686,6 +715,8 @@ Page({
     if (this._saving) return
     this._refinePromise = null
     this._catMatch = null
+    this._breedPending = false
+    this._notCat = false
     this.recognizeToken += 1
     this.clearRecognizeTimer()
     this.clearElapsedTimer()
@@ -738,6 +769,15 @@ Page({
   async onSaveStart() {
     const { state, result, checkingMatches, catMatches, showNoteModal, showPlaceModal } = this.data
     if (state !== 'preview' || !result || this._saving || checkingMatches || catMatches.length || showNoteModal || showPlaceModal) return
+    // 识别未完成 / 明确非猫：禁止入库（实例标记防 setData 竞态）
+    if (this._breedPending || result.breedPending || result.breed === '识别中…') {
+      wx.showToast({ title: '还在识别，稍等一下', icon: 'none' })
+      return
+    }
+    if (this._notCat || result.notCat) {
+      wx.showToast({ title: '未识别为猫，不能保存', icon: 'none' })
+      return
+    }
     const token = this.recognizeToken
     // 第一只猫：图鉴是空的，查重、备注、地点都跳过，点一下就收下
     if (await this._isFirstCat()) {
@@ -947,18 +987,25 @@ Page({
   onPickBreed(e) {
     const breed = ((e && e.currentTarget && e.currentTarget.dataset.breed) || '').trim()
     if (!breed || !this.data.result) return
+    // 手选品种只改展示名；若识别已判定非猫，仍不能靠选品种绕过保存
     this.setData({
       showBreedPicker: false,
       'result.breed': breed,
       'result.confidence': 100,
       'result.breedManual': true,
-      'result.hint': '已手动选择品种'
+      'result.hint': this._notCat || this.data.result.notCat
+        ? '未识别为猫，换一张猫的照片再保存'
+        : '已手动选择品种'
     })
   },
 
   async persistCard() {
     // 同步锁：setData 是异步的，且下面要 await 定位，两次快速点击都会穿过 data.saving
     if (this._saving || this.data.saving || !this.data.result) return
+    if (this._breedPending || this._notCat || this.data.result.notCat || this.data.result.breedPending) {
+      wx.showToast({ title: '未识别为猫，不能保存', icon: 'none' })
+      return
+    }
     this._saving = true
     const token = this.recognizeToken
     // 定位可选：试一次，拿不到就不带坐标保存，足迹页「未标注地点」里可以再补

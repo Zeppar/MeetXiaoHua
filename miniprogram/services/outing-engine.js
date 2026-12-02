@@ -12,6 +12,7 @@ const {
 } = require('../constants/outing')
 const { pickCardImage } = require('../utils/card-media')
 const { territoryOf } = require('../utils/encounters')
+const { pickOutcome } = require('../utils/cat-friends')
 
 function defaultSettings() {
   return {
@@ -71,7 +72,8 @@ function buildReport(outing, card, showDistance, log) {
   else if (outing.fed) interactLine = COPY.reportFed
 
   return {
-    title: COPY.reportTitle,
+    title: log.outcome === 'friend' ? '它带回了朋友的消息' : log.outcome === 'stroll' ? '它溜达回来啦' : COPY.reportTitle,
+    outcome: log.outcome,
     distanceLine: card.name ? `${card.name}去了一趟「${distLabel}」` : COPY.reportDistance(card.breed || '小猫', distLabel),
     behaviorLine: outing.behaviorText || '',
     interactLine,
@@ -210,6 +212,7 @@ function tickOwnerOuting(ctx) {
       behaviorIndex: Number.isInteger(outing.behaviorIndex) ? outing.behaviorIndex : -1,
       catImage: pickCardImage(tripCard),
       friend: (visit && visit.friend) || null,
+      outcome: (visit && visit.outcome) || pickOutcome(visit && visit.friend),
       simulated: !!(visit && String(visit.hostOpenId || '').startsWith('mock_host_')),
       pet: !!outing.pet || !!(visit && visit.petByHost),
       fed: !!outing.fed || !!(visit && visit.fedByHost),

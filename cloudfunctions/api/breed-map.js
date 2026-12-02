@@ -5,7 +5,7 @@
 const BREED_ALIASES = [
   ['狸花猫', ['狸花猫', '狸花', '中国狸花', '龙狸', '虎斑猫', '虎斑', 'tabby']],
   ['橘猫', ['橘猫', '桔猫', '橙子猫', '橘']],
-  ['中华田园猫', ['中华田园猫', '田园猫', '土猫', '家猫']],
+  ['中华田园猫', ['中华田园猫', '田园猫', '土猫', '家猫', '奶牛猫', '三花猫', '双色猫', '白猫', '黑猫', '灰猫']],
   ['布偶猫', ['布偶猫', '布偶']],
   ['暹罗猫', ['暹罗猫', '暹罗']],
   ['加菲猫', ['加菲猫', '加菲']],
@@ -66,13 +66,21 @@ function pickBreedFromLabels(labels, petName) {
 
 function isCatName(name) {
   const n = String(name || '')
-  if (!n || /猫粮|猫砂|猫头鹰|猫眼/.test(n)) return false
+  if (!n || /猫粮|猫砂|猫头鹰|猫眼|非动物/.test(n)) return false
   return (
     n === '猫' ||
     n.indexOf('猫') >= 0 ||
     n.toLowerCase() === 'cat' ||
-    /英短|美短|布偶|暹罗|狸花|橘|加菲|田园猫|波斯|缅因|无毛|折耳/.test(n)
+    /英短|美短|布偶|暹罗|狸花|橘|加菲|田园猫|波斯|缅因|无毛|折耳|斯芬克斯|曼基康|渐层|三花|奶牛|梵文|蓝白|起司|欧西|科拉特/.test(
+      n
+    )
   )
+}
+
+/** 百度对人像/静物常返回「非动物」或人物类标签 */
+function isNonCatSubject(name) {
+  const n = String(name || '')
+  return /非动物|人物|人像|人脸|人体|行人|自拍/.test(n)
 }
 
 function isDogName(name) {
@@ -93,5 +101,6 @@ module.exports = {
   mapLabelToBreed,
   pickBreedFromLabels,
   isCatName,
-  isDogName
+  isDogName,
+  isNonCatSubject
 }

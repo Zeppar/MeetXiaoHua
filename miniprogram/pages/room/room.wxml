@@ -51,6 +51,10 @@ module.exports = { km: km, clean: clean };
           <view class="tool-ico"><image class="tool-img" src="/assets/art/room-outing.svg" mode="aspectFit" /></view>
           <text class="tool-label">出门</text>
         </view>
+        <view class="tool" hover-class="tap-press" bindtap="onCatFriends" aria-role="button" aria-label="好朋咪图鉴">
+          <view class="tool-ico"><image class="tool-img" src="/assets/art/room-paw.svg" mode="aspectFit" /></view>
+          <text class="tool-label">猫友</text>
+        </view>
         <view
           wx:if="{{hasDisplay}}"
           class="tool {{decorMode ? 'tool-on' : ''}}"

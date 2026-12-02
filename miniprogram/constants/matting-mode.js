@@ -43,8 +43,8 @@ const OPTIONS = [
 
 const DEFAULT_MODE = 'rembg'
 /** 可用 u2net / u2netp / isnet-general-use（rembg 2.x 没有 u2net_animal） */
-/** 与 matting-local.MODEL 对齐；animal 对猫更稳 */
-const QUALITY_MODEL = 'u2net'
+/** 与 matting-local.MODEL 对齐；本机用已缓存的 u2netp，避免下载 u2net 卡住 */
+const QUALITY_MODEL = 'u2netp'
 
 function normalizeMode(v) {
   const s = String(v || '').trim().toLowerCase()

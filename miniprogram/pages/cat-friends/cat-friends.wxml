@@ -1,0 +1,30 @@
+<view class="page page-sub friend-page">
+  <view class="head anim-rise">
+    <view class="h2">好朋咪图鉴</view>
+    <view class="caption mt-1">出门遇见的猫友，都会被好好记住</view>
+  </view>
+  <view wx:if="{{ready && groups.length}}">
+    <view wx:for="{{groups}}" wx:key="cardId" class="friend-group">
+      <view class="group-title">和{{item.catName}}的猫友</view>
+      <view wx:for="{{item.friends}}" wx:for-item="friend" wx:key="_id" class="friend-card" data-id="{{friend._id}}" bindtap="onOpenCircle">
+        <image class="friend-avatar" src="{{friend.friend.image || '/assets/art/cat-sit.svg'}}" mode="aspectFit" />
+        <view class="friend-main">
+          <view class="friend-title">{{friend.friend.name || friend.friend.breed || '新朋友'}}<text wx:if="{{friend.isClose}}" class="friend-badge">好朋咪</text></view>
+          <view class="friend-meta">{{friend.friend.breed}} · 相遇 {{friend.encounters}} 次</view>
+          <view class="progress"><view class="progress-inner" style="width: {{friend.percent}}%;"></view></view>
+          <view class="friend-meta">{{friend.nextHint}}</view>
+        </view>
+        <view class="arrow">›</view>
+      </view>
+    </view>
+  </view>
+  <view wx:elif="{{ready}}" class="empty-wrap"><empty-state main="还没有猫友，等小猫下次出门认识新朋友吧" illus="/assets/art/empty-mail.svg" /></view>
+  <view wx:if="{{selected}}" class="mask" catchtap="onCloseCircle">
+    <view class="circle-sheet" catchtap="noop">
+      <view class="circle-head"><image src="{{selected.friend.image || '/assets/art/cat-sit.svg'}}" mode="aspectFit" /><view><view class="h3">{{selected.friend.name || selected.friend.breed}}的猫友圈</view><view class="friend-meta">和它关系好的猫</view></view></view>
+      <view wx:for="{{selected.circle}}" wx:key="_id" class="circle-row"><text>{{item.catName}}</text><text class="friend-meta">{{item.isClose ? '好朋咪' : '正在熟悉'}} · {{item.encounters}} 次相遇</text></view>
+      <view class="circle-close" bindtap="onCloseCircle">知道啦</view>
+    </view>
+  </view>
+  <cat-loading show="{{pageLoading}}" text="正在翻找猫友记录…" />
+</view>
