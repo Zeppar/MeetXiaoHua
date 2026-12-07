@@ -86,8 +86,9 @@ function buildTimingView(timingLines, fallbackTotalMs) {
 
 Page({
   data: {
-    // 耗时明细、抠图类型切换只给开发者看：开发版（含开发者工具）显示，体验版/正式版隐藏
-    showTiming: isDevBuild(),
+    // 耗时明细已去掉（识别中每 200ms setData 会卡）；抠图类型切换仍仅开发版
+    showTiming: false,
+    showMattingPicker: isDevBuild(),
     state: 'ready', // ready | recognizing | preview | fail
     tempPath: '',
     result: null,
@@ -233,21 +234,9 @@ Page({
   },
 
   startElapsedTimer() {
+    // 只记起点给超时用，不再每 200ms setData 刷「已用时」（开发者工具里会明显卡）
     this.clearElapsedTimer()
     this.mattingStartedAt = Date.now()
-    this.setData({
-      timingElapsedText: '已用时 0.0s',
-      timingSteps: [],
-      timingTotalText: ''
-    })
-    this.elapsedTimer = setInterval(() => {
-      if (this.__mxhUnloaded) {
-        this.clearElapsedTimer()
-        return
-      }
-      const ms = Date.now() - (this.mattingStartedAt || Date.now())
-      this.setData({ timingElapsedText: `已用时 ${(ms / 1000).toFixed(1)}s` })
-    }, 200)
   },
 
   onShoot() {
@@ -383,8 +372,12 @@ Page({
         return
       }
 
-      // 快模型没把握：先给用户看原图（压暗+角标），后台精修完再换成贴纸
+      // 贴纸先上屏；查重/精修延后到下一拍，避免 setData(preview) 被同步 canvas 堵死
+      // （否则控制台已打完 rembg timing，界面仍停在「描白边」）
       const refining = !!(result.needsRefine && typeof result.refine === 'function')
+      const quickCutout = result.cutoutPath || tempPath
+      const originalPath = result.originalPath || tempPath
+      const mattingFailed = !!result.mattingFailed
       this.finishRecognize(token, {
         state: 'preview',
         stampDate: stampDateText(),
@@ -399,9 +392,9 @@ Page({
             (RECOGNITION_ENABLED
               ? `识别置信度 ${result.confidence || 0}%`
               : '暂未识别品种，仅抠图预览'),
-          mattingFailed: !!result.mattingFailed,
-          cutoutPath: refining ? tempPath : result.cutoutPath || tempPath,
-          originalPath: result.originalPath || tempPath,
+          mattingFailed,
+          cutoutPath: quickCutout,
+          originalPath,
           provider: result.provider || '',
           refining,
           popSeq: 0,
@@ -411,8 +404,15 @@ Page({
           timingTotalText: timingView.totalText || `总耗时 ${formatMs(elapsed)}`
         }
       })
-      if (refining) this.startRefine(token, result.refine, result.cutoutPath)
-      this._startCatMatch(token, result.cutoutPath)
+      setTimeout(() => {
+        if (token !== this.recognizeToken) return
+        try {
+          if (refining) this.startRefine(token, result.refine, quickCutout)
+          this._startCatMatch(token, quickCutout, { originalPath, mattingFailed })
+        } catch (e) {
+          console.warn('[camera] post-preview hooks', e)
+        }
+      }, 0)
     }
 
     setTimeout(() => {
@@ -474,12 +474,30 @@ Page({
             })
 
             const breedStart = Date.now()
+            // 云识别卡住时别让保存按钮一直灰：8s 后先放开，晚到结果仍可回填
+            if (this._breedUnlockTimer) clearTimeout(this._breedUnlockTimer)
+            this._breedUnlockTimer = setTimeout(() => {
+              if (token !== this.recognizeToken) return
+              if (!this._breedPending) return
+              if (this.data.state !== 'preview' || !this.data.result) return
+              this._breedPending = false
+              this.setData({
+                ...(this.data.result.breedManual ? {} : { 'result.breed': '待识别' }),
+                'result.breedPending': false,
+                'result.hint': '品种识别较慢，可先改名保存'
+              })
+            }, 8000)
+
             // 不用页面 canvas，避免和抠图抢同一块 2d 节点
             api
               .recognizeBreedOnly({ filePath: tempPath })
               .then((cloud) => {
                 if (token !== this.recognizeToken) return
                 if (this.data.state !== 'preview' || !this.data.result) return
+                if (this._breedUnlockTimer) {
+                  clearTimeout(this._breedUnlockTimer)
+                  this._breedUnlockTimer = null
+                }
 
                 // 用户已手动选品种：晚到的识别结果只回填 recognizedBreed，不覆盖手选
                 const manual = !!this.data.result.breedManual
@@ -538,6 +556,10 @@ Page({
                 console.warn('[camera] breed only fail', e)
                 if (token !== this.recognizeToken) return
                 if (this.data.state !== 'preview' || !this.data.result) return
+                if (this._breedUnlockTimer) {
+                  clearTimeout(this._breedUnlockTimer)
+                  this._breedUnlockTimer = null
+                }
                 // 接口失败：允许待识别保存，避免真猫因网络/密钥问题被误杀
                 this._breedPending = false
                 this._notCat = false
@@ -717,6 +739,10 @@ Page({
     this._catMatch = null
     this._breedPending = false
     this._notCat = false
+    if (this._breedUnlockTimer) {
+      clearTimeout(this._breedUnlockTimer)
+      this._breedUnlockTimer = null
+    }
     this.recognizeToken += 1
     this.clearRecognizeTimer()
     this.clearElapsedTimer()
@@ -749,16 +775,25 @@ Page({
     nav.switchTab(this, '/pages/home/home')
   },
 
-  _startCatMatch(token, quickCutout) {
+  _startCatMatch(token, quickCutout, meta = {}) {
     if (this._catMatch && this._catMatch.token === token) return this._catMatch.promise
-    const r = this.data.result
-    const original = r.originalPath || this.data.tempPath
-    const cutout = quickCutout || r.cutoutPath
-    const promise = findCatMatches({ original, cutout: !r.mattingFailed && cutout !== original ? cutout : '' }, {
-      canvas: this.identityCanvas,
-      page: this,
-      isCurrent: () => token === this.recognizeToken
-    }).catch((err) => {
+    // 不要读 this.data.result：finishRecognize 的 setData 可能还没落地，会空引用把预览卡住
+    const r = this.data.result || {}
+    const original = meta.originalPath || r.originalPath || this.data.tempPath
+    const mattingFailed =
+      meta.mattingFailed != null ? !!meta.mattingFailed : !!r.mattingFailed
+    const cutout = quickCutout || r.cutoutPath || ''
+    const promise = findCatMatches(
+      {
+        original,
+        cutout: !mattingFailed && cutout && cutout !== original ? cutout : ''
+      },
+      {
+        canvas: this.identityCanvas,
+        page: this,
+        isCurrent: () => token === this.recognizeToken
+      }
+    ).catch((err) => {
       console.warn('[camera] cat matching failed', err)
       return { identity: null, matches: [] }
     })

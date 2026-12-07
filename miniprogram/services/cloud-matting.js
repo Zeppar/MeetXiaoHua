@@ -353,6 +353,16 @@ function pingLocalRembg() {
       success: (res) => {
         const ok = !!(res && res.statusCode === 200 && res.data && res.data.ok)
         _healthOkAt = ok ? Date.now() : 0
+        if (ok && res.data) {
+          try {
+            const api = require('./api')
+            if (typeof api.noteLocalEmbedAvailability === 'function') {
+              api.noteLocalEmbedAvailability(res.data)
+            }
+          } catch (e) {
+            /* ignore */
+          }
+        }
         resolve(ok)
       },
       fail: () => {
@@ -666,7 +676,9 @@ async function tryLocalRembg(filePath, options = {}) {
   if (!options.forceRembgFull && !isQualityMode() && !isRembgOnlyMode()) return null
   const totalStart = Date.now()
   const modelName =
-    (mattingMode && mattingMode.QUALITY_MODEL) || (localRembg && localRembg.MODEL) || 'u2net'
+    (localRembg && localRembg.MODEL) ||
+    (mattingMode && mattingMode.QUALITY_MODEL) ||
+    'birefnet-general-lite'
 
   // 一律整图：不用腾讯 DetectPet 框（头框会切掉身体）
   const rembgOpts = { ...options, location: null, detectWidth: 0, detectHeight: 0 }
@@ -700,9 +712,9 @@ async function tryLocalRembg(filePath, options = {}) {
     prepared.jpgPath
   )
   const t2 = Date.now()
+  // 直接精模：白猫/浅底上 u2netp 常出「撕碎贴纸」，先出粗抠再精修体验更差
   const rembgRes = await withTimeout(
-    // 只跑快模型：没把握时服务端返回 uncertain，由页面先展示、后台再精修（不让用户干等）
-    uploadToLocalRembg(prepared.jpgPath, { noFallback: true }),
+    uploadToLocalRembg(prepared.jpgPath, { model: modelName }),
     LOCAL_REMBG_TIMEOUT_MS,
     'TIMEOUT',
     '本机 rembg 超时'
@@ -756,17 +768,13 @@ async function tryLocalRembg(filePath, options = {}) {
     provider: 'rembg-local',
     timing,
     cropped: prepared.cropped,
-    // 快模型没把握（常见：只抠出猫头）→ 交给页面后台精修，不让用户干等
-    needsRefine: !!(rembgRes && rembgRes.uncertain && rembgRes.refineModel),
-    refine:
-      rembgRes && rembgRes.uncertain && rembgRes.refineModel
-        ? () => refineLocalRembg(prepared.jpgPath, rembgRes.refineModel)
-        : null,
+    needsRefine: false,
+    refine: null,
     hint:
       (result && result.hint) ||
       (options.forceRembgFull
-        ? `识别后整图 rembg，总 ${Date.now() - totalStart}ms`
-        : `本机 rembg 整图，总 ${Date.now() - totalStart}ms`)
+        ? `识别后整图 rembg(${modelName})，总 ${Date.now() - totalStart}ms`
+        : `本机 rembg(${modelName}) 整图，总 ${Date.now() - totalStart}ms`)
   }
 }
 

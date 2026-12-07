@@ -8,6 +8,8 @@ cloudfunctions/**/node_modules/
 **/.env
 **/.env.*
 scripts/.rembg-out/
+models/*.onnx
+models/*.onnx.*
 project.private.config.json
 .venv/
 __pycache__/

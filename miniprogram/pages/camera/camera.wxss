@@ -164,7 +164,8 @@
 }
 
 .blur {
-  filter: blur(8px);
+  /* 识别等待别用大半径 blur：开发者工具里和 BiRefNet 抢 GPU，界面会卡 */
+  opacity: 0.55;
   opacity: 0.7;
 }
 
@@ -276,11 +277,11 @@
   transition: opacity 0.3s ease;
 }
 
-/* 后台精修中：先展示原图，压暗并加角标 */
+/* 后台精修中：仍展示粗抠贴纸，略压暗 + 角标（不要换成原图） */
 .cutout.refining {
-  opacity: 0.55;
-  filter: none;
-  transform: none;
+  opacity: 0.88;
+  filter: var(--sticker-shadow);
+  transform: rotate(-2deg);
 }
 
 .sticker-pop-0 { animation: sticker-pop-a 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) both; }

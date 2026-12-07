@@ -68,8 +68,46 @@ def resolve_model(name):
     return name if name in ALLOWED_MODELS else None
 
 
+def _prepend_nvidia_bin_path():
+    """Windows：把 site-packages/nvidia/*/bin 提前进 PATH，否则 cuDNN 子库加载失败会静默回退 CPU。"""
+    try:
+        import site
+        from pathlib import Path
+
+        roots = []
+        try:
+            roots.extend(site.getsitepackages())
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            u = site.getusersitepackages()
+            if u:
+                roots.append(u)
+        except Exception:  # noqa: BLE001
+            pass
+        bins = []
+        for root in roots:
+            nvidia = Path(root) / "nvidia"
+            if not nvidia.is_dir():
+                continue
+            for child in nvidia.iterdir():
+                b = child / "bin"
+                if b.is_dir():
+                    bins.append(str(b))
+        if not bins:
+            return
+        path = os.environ.get("PATH", "")
+        parts = [p for p in path.split(os.pathsep) if p]
+        merged = bins + [p for p in parts if p not in bins]
+        os.environ["PATH"] = os.pathsep.join(merged)
+        print(f"[rembg-server] PATH += nvidia bins ({len(bins)})", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[rembg-server] nvidia PATH skip: {e}", flush=True)
+
+
 def preload_cuda_dlls():
     """把 pip 装的 nvidia-cuda/cudnn DLL 预加载进进程（Windows 必需，否则常看不到 CUDA EP）。"""
+    _prepend_nvidia_bin_path()
     try:
         import onnxruntime as ort
 
@@ -147,7 +185,8 @@ MAX_BODY = 12 * 1024 * 1024
 DEBUG_DIR = None  # --debug 时为 Path
 # 快模型没把握时自动改用的精细模型；设 REMBG_FALLBACK= （空）可关闭
 FALLBACK_MODEL = os.environ.get("REMBG_FALLBACK", "birefnet-general-lite")
-FALLBACK_RATIO = float(os.environ.get("REMBG_FALLBACK_RATIO", "0.25"))
+# 0.25 会漏掉白猫/浅底：u2netp 常给出「实体很多但身体烂」的自信错掩码（faint≈0.1~0.2）
+FALLBACK_RATIO = float(os.environ.get("REMBG_FALLBACK_RATIO", "0.12"))
 # 运行时由 main() 写入：cpu|gpu + providers 列表
 DEVICE = "cpu"
 PROVIDERS = ["CPUExecutionProvider"]
@@ -259,7 +298,9 @@ def load_image(raw):
 
 
 SOLID_ALPHA = 128  # 实体阈值，与 scripts/cat-sticker.py 一致
-EDGE_BAND = 3  # 实体外保留多少像素的半透明毛边
+EDGE_BAND = 6  # 白猫毛边更软，多留一圈半透明
+# 连通前先膨胀，把被模型撕开的头/身/腿重新粘成一只猫
+BRIDGE_ITERS = 5
 
 
 def keep_main_region(rgba):
@@ -269,7 +310,12 @@ def keep_main_region(rgba):
     实体外只保留紧贴它的一圈半透明毛边，更远的低 alpha 残影（背景没抠干净的部分）清零。
     """
     alpha = rgba[..., 3]
-    labels, count = ndimage.label(alpha >= SOLID_ALPHA)
+    solid0 = alpha >= SOLID_ALPHA
+    if not solid0.any():
+        return None
+    # 先桥接近邻碎片再连通，避免白猫身体被拆成多块后只剩最大块
+    bridge = ndimage.binary_dilation(solid0, iterations=BRIDGE_ITERS)
+    labels, count = ndimage.label(bridge)
     if count < 1:
         return None
     ids = np.arange(1, count + 1)
@@ -292,13 +338,15 @@ def keep_main_region(rgba):
                 alt = i
         if alt >= 0 and areas[alt] >= areas[main] * 0.35:
             main = alt
-    solid = labels == (main + 1)
-    # 只填主体内部的小洞（眼睛反光、胡须间隙被判成半透明）；尾巴圈、腿间这类大空隙保留
+    solid = solid0 & (labels == (main + 1))
+    if not solid.any():
+        solid = solid0
+    # 填主体内部小洞；白猫肤色洞略放大阈值
     holes = ndimage.binary_fill_holes(solid) & ~solid
     if holes.any():
         hl, hn = ndimage.label(holes)
         hareas = ndimage.sum(np.ones_like(hl, dtype=np.int32), hl, np.arange(1, hn + 1))
-        small_ids = np.nonzero(hareas < max(16, solid.sum() * 0.004))[0] + 1
+        small_ids = np.nonzero(hareas < max(48, solid.sum() * 0.015))[0] + 1
         solid = solid | np.isin(hl, small_ids)
     soft = ndimage.binary_dilation(solid, iterations=EDGE_BAND) & (alpha > 8)
     out = rgba.copy()
@@ -369,6 +417,37 @@ def faint_ratio(cut):
     return faint / max(1, solid + faint)
 
 
+def mask_looks_bad(cut):
+    """
+    faint 之外的「自信但抠烂」启发式：白猫/浅底常见。
+    - 实体占比过小/过大
+    - 多块大连通域（身体被撕碎）
+    - 外接框极端扁长（断成细条）
+    """
+    a = np.asarray(cut)[..., 3]
+    h, w = a.shape
+    solid = a >= SOLID_ALPHA
+    solid_n = int(solid.sum())
+    if solid_n < 1:
+        return True
+    cover = solid_n / float(h * w)
+    if cover < 0.04 or cover > 0.88:
+        return True
+    labels, count = ndimage.label(solid)
+    if count >= 2:
+        areas = ndimage.sum(np.ones_like(a, dtype=np.int32), labels, np.arange(1, count + 1))
+        big = int(np.sum(areas >= max(80, solid_n * 0.08)))
+        if big >= 2:
+            return True
+    ys, xs = np.where(solid)
+    bh = int(ys.max() - ys.min()) + 1
+    bw = int(xs.max() - xs.min()) + 1
+    aspect = bw / max(1, bh)
+    if aspect > 2.8 or aspect < 0.35:
+        return True
+    return False
+
+
 def process(raw, model, border, alpha_matting, allow_fallback=True, style=""):
     timing = []
     t0 = time.time()
@@ -379,10 +458,17 @@ def process(raw, model, border, alpha_matting, allow_fallback=True, style=""):
     cut = run_model(img, model, alpha_matting)
     infer_ms = int((time.time() - t1) * 1000)
     ratio = faint_ratio(cut)
-    timing.append(f"rembg({model}): {infer_ms}ms faint={ratio:.2f}")
+    bad = mask_looks_bad(cut) if (FALLBACK_MODEL and model != FALLBACK_MODEL) else False
+    timing.append(f"rembg({model}): {infer_ms}ms faint={ratio:.2f} bad={int(bad)}")
 
-    # 快模型没把握 → 用 BiRefNet 重抠（CPU 上约 10s，但整只猫完整）
-    if allow_fallback and FALLBACK_MODEL and model != FALLBACK_MODEL and ratio > FALLBACK_RATIO:
+    # 快模型没把握 / 掩码形态可疑 → 用 BiRefNet 重抠
+    need_fb = bool(
+        allow_fallback
+        and FALLBACK_MODEL
+        and model != FALLBACK_MODEL
+        and (ratio > FALLBACK_RATIO or bad)
+    )
+    if need_fb:
         t_fb = time.time()
         cut = run_model(img, FALLBACK_MODEL, False)
         fb_ms = int((time.time() - t_fb) * 1000)
@@ -415,8 +501,12 @@ def process(raw, model, border, alpha_matting, allow_fallback=True, style=""):
         img.save(f"{stem}_in.jpg", quality=92)
         cut.save(f"{stem}_raw.png")
         out_img.save(f"{stem}_out.png")
-    # 没走兜底、但快模型没把握：告诉调用方「结果可能残缺」，由它决定要不要再请求精修
-    uncertain = model != FALLBACK_MODEL and ratio > FALLBACK_RATIO
+    # uncertain：建议客户端后台精修。异步路径（fallback=0）对快模型一律建议精修
+    #（白猫浅底常「faint 低但身体烂」）；同步路径仍按 faint/形态启发。
+    if model != FALLBACK_MODEL and FALLBACK_MODEL:
+        uncertain = (not allow_fallback) or ratio > FALLBACK_RATIO or bad
+    else:
+        uncertain = False
     return buf.getvalue(), bordered, infer_ms, timing, uncertain
 
 
@@ -476,6 +566,8 @@ class Handler(BaseHTTPRequestHandler):
                     "device": DEVICE,
                     "providers": list(PROVIDERS),
                     "availableProviders": list(AVAILABLE_PROVIDERS),
+                    # 未配 CAT_REID_MODEL 时 /api/embed 会 503；告诉客户端别请求、别为 embed 导出 JPEG
+                    "embed": bool(REID_MODEL),
                 },
             )
             return

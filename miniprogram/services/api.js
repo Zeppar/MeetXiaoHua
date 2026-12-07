@@ -928,6 +928,12 @@ function isDevtools() {
   }
 }
 
+/** rembg /health 的 embed 开关：没配模型时别打 /api/embed（避免 503 + 多余画布导出） */
+function noteLocalEmbedAvailability(health) {
+  if (!health || health.embed == null) return
+  localEmbedOff = health.embed === false
+}
+
 /**
  * 开发者工具里直接请求本机 scripts/rembg-server.py 的 /api/embed。
  * 云函数跑在腾讯云上，访问不到本机，所以本地调试不能走云端这条路。
@@ -948,7 +954,9 @@ function embedLocally(imageBase64) {
 }
 
 function canEmbedCatPhoto() {
-  return (isDevtools() && !localEmbedOff) || (useCloud && !embeddingUnavailable)
+  // 开发者工具：只看本机 ReID；没开就走 phash 查重，别为云端 embed 再导出大图
+  if (isDevtools()) return !localEmbedOff
+  return !!(useCloud && !embeddingUnavailable)
 }
 
 async function embedCatPhoto(imageBase64) {
@@ -956,8 +964,9 @@ async function embedCatPhoto(imageBase64) {
   if (isDevtools() && !localEmbedOff) {
     const res = await embedLocally(imageBase64)
     if (res.embedding) return res.embedding
-    // 连不上（没启动）或 503（没配 CAT_REID_MODEL）：退回云端
+    // 连不上或 503（没配 CAT_REID_MODEL）
     if (res.status === 0 || res.status === 503) localEmbedOff = true
+    return ''
   }
   if (!useCloud || embeddingUnavailable) return ''
   try {
@@ -1591,6 +1600,7 @@ module.exports = {
   listMemories,
   createMemory,
   canEmbedCatPhoto,
+  noteLocalEmbedAvailability,
   embedCatPhoto,
   deleteMemory,
   reportDuelResult,

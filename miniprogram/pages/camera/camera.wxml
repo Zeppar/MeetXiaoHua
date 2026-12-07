@@ -28,7 +28,7 @@
       </view>
 
       <!-- 抠图厂商切换是调试用的，只在开发版显示 -->
-      <view wx:if="{{showTiming}}" class="matting-picker anim-rise delay-2">
+      <view wx:if="{{showMattingPicker}}" class="matting-picker anim-rise delay-2">
         <view class="tiny matting-picker-label">抠图类型 · 仅开发版</view>
         <view class="matting-chips">
           <view
@@ -74,16 +74,10 @@
               <image class="paw-step s3" src="/assets/icons/paw.svg" />
             </view>
             <view class="overlay-text">正在给它描白边…</view>
-            <view wx:if="{{showTiming}}" class="timing-live">{{timingElapsedText}}</view>
           </view>
         </view>
       </view>
       <view class="muted wait-sub">别走开，贴纸马上就好</view>
-      <view wx:if="{{showTiming}}" class="timing-panel">
-        <view class="timing-title">计时中</view>
-        <view class="timing-live-row">{{timingElapsedText || '已用时 0.0s'}}</view>
-        <view class="timing-tip">完成后显示各步骤耗时</view>
-      </view>
     </view>
   </block>
 
@@ -111,12 +105,6 @@
       <view class="muted conf">{{result.hint || '不对的话可以点上面换品种'}}</view>
       <view wx:if="{{result.mattingFailed}}" class="tiny matt">{{mattingFailed}}</view>
 
-      <view wx:if="{{showTiming}}" class="timing-panel">
-        <view class="timing-title">耗时明细</view>
-        <view wx:for="{{timingSteps}}" wx:key="text" class="timing-step">{{item.text}}</view>
-        <view wx:if="{{timingTotalText}}" class="timing-total">{{timingTotalText}}</view>
-      </view>
-
       <view class="preview-actions">
         <button class="btn-secondary" bindtap="onRetake">{{retakeText}}</button>
         <button
@@ -137,11 +125,6 @@
         <image class="fail-illus" src="/assets/art/cat-sit.svg" mode="aspectFit" />
         <view class="fail-title">这次没贴成</view>
         <view class="fail-text">{{failMessage}}</view>
-        <view wx:if="{{showTiming && (timingSteps.length || timingTotalText)}}" class="timing-panel timing-panel-fail">
-          <view class="timing-title">耗时明细</view>
-          <view wx:for="{{timingSteps}}" wx:key="text" class="timing-step">{{item.text}}</view>
-          <view wx:if="{{timingTotalText}}" class="timing-total">{{timingTotalText}}</view>
-        </view>
         <button class="btn-primary btn-block" bindtap="{{failCode === 'NETWORK' ? 'onRetryRecognize' : 'onRetake'}}">
           {{failCode === 'NETWORK' ? retryText : retakeAgainText}}
         </button>
