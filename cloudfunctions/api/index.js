@@ -33,8 +33,24 @@ function normalizeCoat(raw) {
   const ok = (v) => /^#[0-9a-f]{6}$/.test(String(v || '').toLowerCase())
   if (!ok(raw.body) || !ok(raw.belly) || !ok(raw.stripe)) return null
   const pattern = clampText(String(raw.pattern || 'solid'), 20)
-  return { body: raw.body.toLowerCase(), belly: raw.belly.toLowerCase(), stripe: raw.stripe.toLowerCase(), pattern }
+  const coat = { body: raw.body.toLowerCase(), belly: raw.belly.toLowerCase(), stripe: raw.stripe.toLowerCase(), pattern }
+  // 卡通分身的部件（与 miniprogram/utils/cat-avatar.js 一致）；不认识的值丢掉，小程序会按颜色补一套
+  if (ok(raw.patch)) coat.patch = String(raw.patch).toLowerCase()
+  const parts = { head: COAT_HEADS, pose: COAT_POSES, tail: COAT_TAILS, eyes: COAT_EYES }
+  Object.keys(parts).forEach((k) => { if (parts[k].indexOf(raw[k]) >= 0) coat[k] = raw[k] })
+  if (Number(raw.v) > 0 && Number(raw.v) < 100) coat.v = Math.floor(Number(raw.v))
+  if (raw.custom) coat.custom = 1
+  return coat
 }
+/** 品种变了：把毛色标成旧版（v=1），小屋会按照片重算部件；用户手选过的部件（custom）会保留 */
+function staleCoat(coat) {
+  const c = normalizeCoat(coat)
+  return c ? { ...c, v: 1 } : null
+}
+const COAT_HEADS = ['round', 'chubby', 'slim', 'fluffy', 'fold']
+const COAT_POSES = ['sit', 'loaf', 'lie']
+const COAT_TAILS = ['curl', 'up', 'wrap']
+const COAT_EYES = ['smile', 'open']
 
 function clampText(text, max) {
   const s = String(text || '').trim()
@@ -316,7 +332,11 @@ async function runMatting(event = {}, openid = '') {
   const started = Date.now()
   console.log('[api.matting timing] enter')
   const limit = mattingDailyLimit()
-  if (!(await takeDailyQuota(openid, 'matting', limit))) {
+  const stage = event.stage === 'quick' || event.stage === 'refine' ? event.stage : ''
+  // 精修单独计数：同一张照片粗抠 + 精修只算一次「抠了一张」，但精修也不能被无限刷
+  const quotaKey = stage === 'refine' ? 'matting_refine' : 'matting'
+  if (!(await takeDailyQuota(openid, quotaKey, limit))) {
+    if (stage === 'refine') return { ok: false, code: 'DAILY_LIMIT', message: '今天精修次数用完了', provider: event.provider || '' }
     return { ok: false, code: 'DAILY_LIMIT', message: `今天已经抠了 ${limit} 张，明天再来吧`, provider: event.provider || '' }
   }
   const { matting } = require('./matting')
@@ -334,7 +354,8 @@ async function runMatting(event = {}, openid = '') {
   const result = await matting({
     imageBase64,
     imageUrl,
-    provider: event.provider || ''
+    provider: event.provider || '',
+    stage
   })
   if (!result || !result.ok || !result.imageBase64) {
     console.log('[api.matting timing] total:', `${Date.now() - started}ms`, {
@@ -365,6 +386,8 @@ async function runMatting(event = {}, openid = '') {
     mime: result.mime || 'image/png',
     fileID: uploaded.fileID,
     bordered: !!result.bordered,
+    uncertain: !!result.uncertain,
+    refineModel: result.refineModel || '',
     timing: [...(result.timing || []), `上传云存储: ${Date.now() - upStart}ms`]
   }
   console.log('[api.matting timing] total:', `${Date.now() - started}ms`, {
@@ -647,6 +670,7 @@ async function updateCard(openid, cardId, patch = {}) {
   }
   if (patch.mattingFailed !== undefined) data.mattingFailed = !!patch.mattingFailed
   if (patch.coat !== undefined) data.coat = _.set(normalizeCoat(patch.coat))
+  else if (data.breed !== undefined && data.breed !== card.breed && card.coat) data.coat = _.set(staleCoat(card.coat))
   // 纪念模式：设为纪念后不再出门、不能送去流浪、不参与熟面孔匹配
   if (patch.memorial !== undefined) {
     data.memorial = !!patch.memorial
@@ -700,7 +724,9 @@ async function requestBreedChange(openid, { cardId, breed }) {
       pendingBreed: '',
       breedReviewStatus: '',
       breedReviewId: '',
-      recognizedBreed
+      recognizedBreed,
+      // 头型跟品种走（英短圆脸、暹罗尖脸…）：标旧，让小屋重算
+      ...(card.coat && card.breed !== target ? { coat: _.set(staleCoat(card.coat)) } : {})
     }
   })
   await recomputeStats(openid).catch((e) => console.warn('breed change stats fail', e))
@@ -782,7 +808,8 @@ async function reviewBreedChange(openid, event = {}) {
           confidence: 100,
           pendingBreed: '',
           breedReviewStatus: 'approved',
-          breedReviewId: ''
+          breedReviewId: '',
+          ...(card.coat && card.breed !== toBreed ? { coat: _.set(staleCoat(card.coat)) } : {})
         }
       })
       return { card: await loadCardForReview(openid, cardId), toast: '审核已通过，品种已更新' }
@@ -795,7 +822,8 @@ async function reviewBreedChange(openid, event = {}) {
 
   const cid = review.cardId
   // 审核单对应的卡必须是自己的（开发模式）或调用者是审核员
-  if (!(await loadCardForReview(openid, cid))) return { error: 'card not found', code: 'NOT_FOUND' }
+  const reviewCard = await loadCardForReview(openid, cid)
+  if (!reviewCard) return { error: 'card not found', code: 'NOT_FOUND' }
   if (!admins.length && review._openid && review._openid !== openid) {
     return { error: '没有审核权限', code: 'FORBIDDEN' }
   }
@@ -815,7 +843,8 @@ async function reviewBreedChange(openid, event = {}) {
         confidence: 100,
         pendingBreed: '',
         breedReviewStatus: 'approved',
-        breedReviewId: ''
+        breedReviewId: '',
+        ...(reviewCard.coat && reviewCard.breed !== toBreed ? { coat: _.set(staleCoat(reviewCard.coat)) } : {})
       }
     })
     return { card: await loadCardForReview(openid, cid), toast: '审核已通过，品种已更新' }

@@ -285,6 +285,49 @@
   font-size: var(--font-md);
 }
 
+/* 小屋形象：换个样子 */
+.dress-ico { overflow: hidden; }
+.list-ico .dress-ico-img { width: 56rpx; height: 56rpx; }
+
+.dress-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--space-2) 0;
+  margin-bottom: var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-deep);
+}
+.dress-preview-img { width: 240rpx; height: 240rpx; }
+.dress-tip { margin-top: 4rpx; }
+
+.dress-list { max-height: 46vh; }
+.dress-group { margin-bottom: var(--space-3); }
+.dress-group-title {
+  display: block;
+  margin-bottom: var(--space-1);
+  font-size: var(--font-sm);
+  font-weight: 700;
+  color: var(--color-title);
+}
+.dress-opts { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.dress-opt {
+  width: 120rpx;
+  padding: 8rpx 0 10rpx;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  border-radius: var(--radius-sm);
+  border: 3rpx solid var(--color-line);
+  background: var(--color-surface);
+  box-sizing: border-box;
+}
+.dress-opt-on { border-color: var(--color-primary-deep); background: var(--color-bg-deep); }
+.dress-opt-img { width: 96rpx; height: 96rpx; }
+.dress-opt-name { font-size: var(--font-xs); color: var(--color-text-2); }
+.dress-opt-on .dress-opt-name { color: var(--color-primary-deep); font-weight: 700; }
+.dress-actions { margin-top: var(--space-2); }
+
 /* 熟面孔 */
 .faces-line {
   display: flex;

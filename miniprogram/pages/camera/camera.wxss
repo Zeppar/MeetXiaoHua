@@ -165,7 +165,6 @@
 
 .blur {
   /* 识别等待别用大半径 blur：开发者工具里和 BiRefNet 抢 GPU，界面会卡 */
-  opacity: 0.55;
   opacity: 0.7;
 }
 
@@ -382,69 +381,6 @@
 
 .preview-actions .btn-primary {
   flex: 3;
-}
-
-/* ================= 开发版耗时 ================= */
-
-.timing-panel {
-  width: 100%;
-  margin-top: var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-sm);
-  border: 2rpx dashed var(--color-line);
-  background: var(--color-surface);
-  box-sizing: border-box;
-}
-
-.timing-panel-fail {
-  margin: 0 0 var(--space-3);
-  background: var(--color-bg-deep);
-  text-align: left;
-}
-
-.timing-title {
-  font-size: var(--font-xs);
-  font-weight: 700;
-  color: var(--color-title);
-  margin-bottom: 8rpx;
-}
-
-.timing-live {
-  margin-top: var(--space-1);
-  font-size: var(--font-sm);
-  color: #fff;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-
-.timing-live-row {
-  font-size: var(--font-lg);
-  font-weight: 800;
-  color: var(--color-sky-ink);
-  font-variant-numeric: tabular-nums;
-}
-
-.timing-tip {
-  margin-top: 6rpx;
-  font-size: var(--font-xs);
-  color: var(--color-muted);
-}
-
-.timing-step {
-  font-size: var(--font-xs);
-  color: var(--color-text-2);
-  line-height: 1.55;
-  font-variant-numeric: tabular-nums;
-}
-
-.timing-total {
-  margin-top: var(--space-1);
-  padding-top: var(--space-1);
-  border-top: 2rpx dashed var(--color-line);
-  font-size: var(--font-sm);
-  font-weight: 800;
-  color: var(--color-title);
-  font-variant-numeric: tabular-nums;
 }
 
 /* ================= fail ================= */

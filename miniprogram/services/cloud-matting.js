@@ -503,16 +503,42 @@ function uploadToLocalRembg(filePath, opts = {}) {
   })
 }
 
-async function callCloudMatting(fileID, provider) {
+/** stage：quick 粗抠（没把握时回 uncertain）/ refine 精修 / 空 = 老逻辑 */
+async function callCloudMatting(fileID, provider, stage = '') {
   const res = await wx.cloud.callFunction({
     name: 'api',
     data: {
       action: 'matting',
       fileID,
-      provider: provider || ''
+      provider: provider || '',
+      ...(stage ? { stage } : {})
     }
   })
   return (res && res.result) || {}
+}
+
+/** 手机上的后台精修：复用粗抠时已传到云存储的原图，不再重新上传 */
+async function refineCloudRembg(srcFileID) {
+  const started = Date.now()
+  try {
+    const res = await withTimeout(
+      callCloudMatting(srcFileID, 'rembg', 'refine'),
+      CLOUD_TIMEOUT_MS,
+      'TIMEOUT',
+      '精细抠图超时'
+    )
+    if (!res || !res.ok || !(res.fileID || res.imageBase64)) {
+      return { ok: false, message: (res && res.message) || '精细抠图未返回结果' }
+    }
+    const done = await resolveCutoutPath({ ...res, provider: 'rembg' }, null)
+    if (!done || !done.cutoutPath) return { ok: false, message: '精细抠图未返回结果' }
+    const ms = Date.now() - started
+    console.log('[cloud-matting] cloud refine done', ms, 'ms')
+    return { ok: true, cutoutPath: done.cutoutPath, ms, model: 'cloud-refine' }
+  } catch (e) {
+    console.warn('[cloud-matting] cloud refine fail', e)
+    return { ok: false, message: (e && e.message) || '精细抠图失败' }
+  }
 }
 
 async function finishWithWhiteBorder(cutPng, provider, canvas, timing, forceBorder) {
@@ -712,9 +738,11 @@ async function tryLocalRembg(filePath, options = {}) {
     prepared.jpgPath
   )
   const t2 = Date.now()
-  // 直接精模：白猫/浅底上 u2netp 常出「撕碎贴纸」，先出粗抠再精修体验更差
+  // 先快模型粗抠出预览（noFallback：服务端不原地等精细模型），没把握再由页面后台精修
+  const refineModel = String((localRembg && localRembg.REFINE_MODEL) || '').trim()
+  const wantRefine = !!refineModel && refineModel !== modelName
   const rembgRes = await withTimeout(
-    uploadToLocalRembg(prepared.jpgPath, { model: modelName }),
+    uploadToLocalRembg(prepared.jpgPath, { model: modelName, noFallback: wantRefine }),
     LOCAL_REMBG_TIMEOUT_MS,
     'TIMEOUT',
     '本机 rembg 超时'
@@ -768,8 +796,11 @@ async function tryLocalRembg(filePath, options = {}) {
     provider: 'rembg-local',
     timing,
     cropped: prepared.cropped,
-    needsRefine: false,
-    refine: null,
+    needsRefine: !!(wantRefine && rembgRes && rembgRes.uncertain),
+    refine:
+      wantRefine && rembgRes && rembgRes.uncertain
+        ? () => refineLocalRembg(prepared.jpgPath, refineModel)
+        : null,
     hint:
       (result && result.hint) ||
       (options.forceRembgFull
@@ -834,8 +865,9 @@ async function tryCloudVendorMatting(filePath, options = {}, provider = 'baidu')
   timing.push(`2.上传云存储: ${Date.now() - tUp}ms`)
 
   const tCall = Date.now()
+  // 自建 rembg：先粗抠出预览，没把握再后台精修
   const cloudRes = await withTimeout(
-    callCloudMatting(srcFileID, provider),
+    callCloudMatting(srcFileID, provider, provider === 'rembg' ? 'quick' : ''),
     CLOUD_TIMEOUT_MS,
     'TIMEOUT',
     `${label}抠图超时`
@@ -852,11 +884,14 @@ async function tryCloudVendorMatting(filePath, options = {}, provider = 'baidu')
     timing.push(`总耗时: ${Date.now() - totalStart}ms`)
     console.log('[cloud-matting vendor timing]\n' + timing.join('\n'))
     if (done) {
+      const refine = provider === 'rembg' && cloudRes.uncertain && cloudRes.refineModel
       return {
         ...done,
         provider: cloudRes.provider || provider,
         cropped: prepared.cropped,
         timing,
+        needsRefine: !!refine,
+        refine: refine ? () => refineCloudRembg(srcFileID) : null,
         hint: done.hint || `${label}抠图`
       }
     }

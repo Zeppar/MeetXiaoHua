@@ -18,6 +18,13 @@ const { formatDistanceLabel, randomDistanceKm, pickBehavior, DURATIONS, randBetw
 const { normalizePhotoIdentity, appendIdentity } = require('../utils/photo-identity')
 const { ENCOUNTER_INTIMACY, encounterCountOf } = require('../utils/encounters')
 const { normalizeCoat, normalizeRoomStyle } = require('../utils/cat-avatar')
+
+/** 品种变了：保留颜色和用户手选的样子，但标记成旧版本，小屋下次按新品种重算卡通形象 */
+function staleCoatOnBreed(card, nextBreed) {
+  if (!card || !card.coat || card.breed === nextBreed) return
+  const c = normalizeCoat(card.coat)
+  card.coat = c ? Object.assign(c, { v: 1 }) : null
+}
 const { validPastTime } = require('../utils/memorial')
 const STORE_KEY = 'mxh_local_db_v1'
 
@@ -1501,6 +1508,7 @@ async function listCards({ limit = 100, breed } = {}) {
       (r) => r && r.cardId === c._id && r.status === 'approved' && r.toBreed
     )
     if (approved && approved.toBreed) {
+      staleCoatOnBreed(c, approved.toBreed)
       c.breed = approved.toBreed
       c.confidence = c.confidence || 100
       c.pendingBreed = ''
@@ -1708,7 +1716,9 @@ async function updateCard(cardId, patch) {
   if (patch.name !== undefined) card.name = clampText(patch.name, 12)
   // 品种改动请走 requestBreedChange；此处仅允许内部/审核通过写入
   if (patch.breed !== undefined && patch._breedReviewApply) {
-    card.breed = clampText(patch.breed, 20) || UNKNOWN_LABEL
+    const nextBreed = clampText(patch.breed, 20) || UNKNOWN_LABEL
+    if (patch.coat === undefined) staleCoatOnBreed(card, nextBreed)
+    card.breed = nextBreed
     if (patch.confidence !== undefined) card.confidence = Number(patch.confidence) || 0
     else if (card.breed && card.breed !== UNKNOWN_LABEL && card.breed !== '待识别') {
       if (!card.confidence) card.confidence = 100
@@ -1777,6 +1787,7 @@ async function requestBreedChange(cardId, breed) {
       if (r.cardId === cardId && r.status === 'pending') r.status = 'superseded'
     })
   }
+  staleCoatOnBreed(card, target)
   card.breed = target
   card.confidence = 100
   card.pendingBreed = ''
@@ -1824,6 +1835,7 @@ async function reviewBreedChange({ reviewId, cardId, approve }) {
     review.status = 'approved'
     review.reviewedAt = Date.now()
     review.toBreed = toBreed
+    staleCoatOnBreed(card, toBreed)
     card.breed = toBreed
     card.confidence = 100
     card.pendingBreed = ''
@@ -1876,6 +1888,7 @@ function upsertBreedReview(review = {}) {
       card.breedReviewId = next._id
     } else if (next.status === 'approved') {
       if (next.toBreed) {
+        staleCoatOnBreed(card, next.toBreed)
         card.breed = next.toBreed
         card.confidence = card.confidence || 100
       }

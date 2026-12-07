@@ -301,6 +301,14 @@ SOLID_ALPHA = 128  # 实体阈值，与 scripts/cat-sticker.py 一致
 EDGE_BAND = 6  # 白猫毛边更软，多留一圈半透明
 # 连通前先膨胀，把被模型撕开的头/身/腿重新粘成一只猫
 BRIDGE_ITERS = 5
+# 最大块已占全部实体的这么多 → 猫没被撕碎，不桥接（免得把旁边的手、别的猫粘进来）
+BRIDGE_SKIP_SHARE = 0.85
+# 补洞：这么小的洞直接补（眼睛反光、胡须缝）
+HOLE_SMALL_SHARE = 0.004
+# 再大一点（白猫身上被判半透明的肤色斑）：洞里原本有一定 alpha 才补；
+# 腿间、尾巴圈这类背景空隙 alpha≈0，保留镂空
+HOLE_SOFT_SHARE = 0.015
+HOLE_SOFT_MIN_ALPHA = 24
 
 
 def keep_main_region(rgba):
@@ -313,9 +321,13 @@ def keep_main_region(rgba):
     solid0 = alpha >= SOLID_ALPHA
     if not solid0.any():
         return None
-    # 先桥接近邻碎片再连通，避免白猫身体被拆成多块后只剩最大块
-    bridge = ndimage.binary_dilation(solid0, iterations=BRIDGE_ITERS)
-    labels, count = ndimage.label(bridge)
+    # 先桥接近邻碎片再连通，避免白猫身体被拆成多块后只剩最大块。
+    # 但最大块已占绝大部分时说明没撕碎，直接用原连通域，别把旁边的东西粘进来
+    labels, count = ndimage.label(solid0)
+    if count > 1:
+        plain_areas = ndimage.sum(np.ones_like(alpha, dtype=np.int32), labels, np.arange(1, count + 1))
+        if plain_areas.max() < solid0.sum() * BRIDGE_SKIP_SHARE:
+            labels, count = ndimage.label(ndimage.binary_dilation(solid0, iterations=BRIDGE_ITERS))
     if count < 1:
         return None
     ids = np.arange(1, count + 1)
@@ -341,13 +353,18 @@ def keep_main_region(rgba):
     solid = solid0 & (labels == (main + 1))
     if not solid.any():
         solid = solid0
-    # 填主体内部小洞；白猫肤色洞略放大阈值
+    # 填主体内部洞：很小的直接补；稍大的只补「模型半信半疑」的（白猫肤色斑），背景空隙保留
     holes = ndimage.binary_fill_holes(solid) & ~solid
     if holes.any():
         hl, hn = ndimage.label(holes)
-        hareas = ndimage.sum(np.ones_like(hl, dtype=np.int32), hl, np.arange(1, hn + 1))
-        small_ids = np.nonzero(hareas < max(48, solid.sum() * 0.015))[0] + 1
-        solid = solid | np.isin(hl, small_ids)
+        hids = np.arange(1, hn + 1)
+        hareas = ndimage.sum(np.ones_like(hl, dtype=np.int32), hl, hids)
+        halpha = ndimage.mean(alpha.astype(np.float32), hl, hids)
+        total = solid.sum()
+        fill = (hareas < max(16, total * HOLE_SMALL_SHARE)) | (
+            (hareas < max(48, total * HOLE_SOFT_SHARE)) & (halpha >= HOLE_SOFT_MIN_ALPHA)
+        )
+        solid = solid | np.isin(hl, hids[fill])
     soft = ndimage.binary_dilation(solid, iterations=EDGE_BAND) & (alpha > 8)
     out = rgba.copy()
     out[~(solid | soft)] = 0

@@ -43,8 +43,8 @@ const OPTIONS = [
 
 const DEFAULT_MODE = 'rembg'
 /** 可用 u2net / u2netp / isnet-general-use / birefnet-general-lite（rembg 2.x 没有 u2net_animal） */
-/** 与 matting-local.MODEL 对齐：GPU 上直接 BiRefNet，白猫不再被 u2netp 撕碎 */
-const QUALITY_MODEL = 'birefnet-general-lite'
+/** 与 matting-local.MODEL 对齐：u2netp 先出粗抠，BiRefNet 在后台精修（见 matting-local.REFINE_MODEL） */
+const QUALITY_MODEL = 'u2netp'
 
 function normalizeMode(v) {
   const s = String(v || '').trim().toLowerCase()

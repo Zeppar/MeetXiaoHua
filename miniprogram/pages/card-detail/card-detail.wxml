@@ -129,6 +129,16 @@
         <text class="list-sub">这只猫认识的朋友</text>
         <view class="list-arrow"></view>
       </view>
+      <!-- 小屋里的卡通样子：花色跟照片走，头 / 姿势 / 尾巴 / 眼睛可以自己挑 -->
+      <view wx:if="{{canDressUp && roomUnlocked}}" class="list-row" hover-class="list-row-press" bindtap="onDressUp">
+        <view class="list-ico ico-blush dress-ico">
+          <image wx:if="{{avatarImage}}" class="dress-ico-img" src="{{avatarImage}}" mode="aspectFit" />
+          <image wx:else src="/assets/art/room-paw.svg" />
+        </view>
+        <text class="list-title">小屋形象</text>
+        <text class="list-sub">换个样子</text>
+        <view class="list-arrow"></view>
+      </view>
     </view>
 
     <!-- 操作 -->
@@ -190,6 +200,44 @@
       <image class="preview-img" src="{{displayImage}}" mode="aspectFit" catchtap="noop" />
       <button class="btn-primary preview-save" catchtap="onSaveAlbum">保存到相册</button>
       <text class="preview-close">轻触空白处关闭</text>
+    </view>
+
+    <view wx:if="{{showDress}}" class="mask mask-bottom" catchtouchmove="noop" bindtap="onDressCancel">
+      <view class="sheet-panel" catchtap="noop">
+        <view class="sheet-grip"></view>
+        <view class="row-between sheet-hd">
+          <text class="h3">小屋里的样子</text>
+          <text class="sheet-close" hover-class="tap-press" bindtap="onDressCancel">取消</text>
+        </view>
+        <view class="dress-preview">
+          <image class="dress-preview-img" src="{{dressPreview}}" mode="aspectFit" />
+          <text class="tiny dress-tip">花色按照片来，下面几样可以自己挑</text>
+        </view>
+        <scroll-view scroll-y class="dress-list">
+          <view wx:for="{{dressGroups}}" wx:for-item="g" wx:key="key" class="dress-group">
+            <text class="dress-group-title">{{g.title}}</text>
+            <view class="dress-opts">
+              <view
+                wx:for="{{g.options}}"
+                wx:for-item="o"
+                wx:key="v"
+                class="dress-opt {{o.on ? 'dress-opt-on' : ''}}"
+                hover-class="tap-press"
+                data-key="{{g.key}}"
+                data-v="{{o.v}}"
+                bindtap="onDressPick"
+              >
+                <image class="dress-opt-img" src="{{o.img}}" mode="aspectFit" />
+                <text class="dress-opt-name">{{o.name}}</text>
+              </view>
+            </view>
+          </view>
+        </scroll-view>
+        <view class="action-pair dress-actions">
+          <button class="btn-secondary grow" disabled="{{dressBusy}}" bindtap="onDressAuto">恢复自动</button>
+          <button class="btn-primary grow" disabled="{{dressBusy}}" bindtap="onDressSave">就这样</button>
+        </view>
+      </view>
     </view>
 
     <view wx:if="{{showBreedPicker}}" class="mask mask-bottom" catchtouchmove="noop" bindtap="onBreedCancel">

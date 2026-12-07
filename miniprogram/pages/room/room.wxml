@@ -120,26 +120,32 @@ module.exports = { km: km, clean: clean };
 
       <view class="stage">
         <view class="scene scene-{{currentBgId}}" bindtap="onSceneTap">
-          <!-- 墙 / 护墙板 / 踢脚线 / 地板：颜色来自 constants/backgrounds.js -->
+          <!-- 场景：有整张图（户外，如后山）就铺图；否则墙 / 护墙板 / 踢脚线 / 地板，颜色来自 constants/backgrounds.js -->
           <block wx:for="{{backgrounds}}" wx:key="id">
             <block wx:if="{{item.id === currentBgId}}">
-              <view class="scene-wall" style="background-color: {{item.colors[0]}};"></view>
-              <view class="scene-wainscot" style="background-color: {{item.colors[1] || item.colors[0]}};"></view>
-              <view class="scene-floor" style="background-color: {{item.colors[2] || item.colors[1]}};"></view>
+              <block wx:if="{{item.image}}">
+                <view class="scene-photo-base" style="background-color: {{item.colors[2] || item.colors[0]}};"></view>
+                <image class="scene-photo" src="{{item.image}}" mode="aspectFill" />
+              </block>
+              <block wx:else>
+                <view class="scene-wall" style="background-color: {{item.colors[0]}};"></view>
+                <view class="scene-wainscot" style="background-color: {{item.colors[1] || item.colors[0]}};"></view>
+                <view class="scene-floor" style="background-color: {{item.colors[2] || item.colors[1]}};"></view>
+                <view class="scene-skirting"></view>
+                <view class="scene-rug"></view>
+              </block>
             </block>
           </block>
-          <view class="scene-skirting"></view>
-          <view class="scene-rug"></view>
 
-          <!-- 墙上的相框：记忆角 -->
-          <view class="wall-frame" hover-class="tap-press" catchtap="onFrame">
-            <image class="wall-frame-img" src="/assets/art/room-frame.svg" mode="aspectFit" />
+          <!-- 墙上的相框：记忆角；户外（后山）没有墙，换成路边的小木牌 -->
+          <view class="wall-frame {{sceneOutdoor ? 'wall-sign' : ''}}" hover-class="tap-press" catchtap="onFrame">
+            <image class="wall-frame-img" src="/assets/art/{{sceneOutdoor ? 'room-sign' : 'room-frame'}}.svg" mode="aspectFit" />
             <view wx:if="{{memoryCount > 0}}" class="wall-frame-dot">{{memoryCount}}</view>
           </view>
 
           <block wx:for="{{furniture}}" wx:key="id">
             <view
-              wx:if="{{item.placed || decorMode}}"
+              wx:if="{{(item.placed || decorMode) && !(sceneOutdoor && item.kind === 'window')}}"
               class="furn furn-{{item.kind}} {{decorMode ? 'furn-edit' : ''}} {{!item.placed && decorMode ? 'furn-ghost' : ''}} {{dragId === item.id ? 'furn-drag' : ''}}"
               style="left: {{item.x}}%; top: {{item.y}}%; width: {{item.w}}%; height: {{item.h}}%; z-index: {{item.z}};"
               data-id="{{item.id}}"
@@ -254,6 +260,7 @@ module.exports = { km: km, clean: clean };
           <view
             wx:for="{{furniture}}"
             wx:key="id"
+            wx:if="{{!(sceneOutdoor && item.kind === 'window')}}"
             class="furn-tile {{item.placed ? 'furn-tile-on' : ''}}"
             hover-class="tap-press"
             data-id="{{item.id}}"
@@ -382,9 +389,12 @@ module.exports = { km: km, clean: clean };
           bindtap="onPickBg"
         >
           <view class="bg-swatch">
-            <view class="bg-sw-wall" style="background-color: {{item.colors[0]}};"></view>
-            <view class="bg-sw-wain" style="background-color: {{item.colors[1] || item.colors[0]}};"></view>
-            <view class="bg-sw-floor" style="background-color: {{item.colors[2] || item.colors[1]}};"></view>
+            <image wx:if="{{item.image}}" class="bg-sw-photo" src="{{item.image}}" mode="aspectFill" />
+            <block wx:else>
+              <view class="bg-sw-wall" style="background-color: {{item.colors[0]}};"></view>
+              <view class="bg-sw-wain" style="background-color: {{item.colors[1] || item.colors[0]}};"></view>
+              <view class="bg-sw-floor" style="background-color: {{item.colors[2] || item.colors[1]}};"></view>
+            </block>
             <view wx:if="{{!item.unlocked}}" class="bg-lock">
               <image class="bg-lock-img" src="/assets/art/room-lock.svg" mode="aspectFit" />
             </view>

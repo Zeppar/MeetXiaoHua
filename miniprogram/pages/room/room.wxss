@@ -272,6 +272,16 @@
   height: 50%;
 }
 
+/* 户外整图场景（后山）：铺满、居中裁切；底色防图片没加载出来时露白 */
+.scene-photo-base,
+.scene-photo {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+}
+
 /* 护墙板：竖条细线 + 顶部腰线 */
 .scene-wainscot {
   position: absolute;
@@ -336,6 +346,14 @@
 .wall-frame-img {
   width: 100%;
   height: 100%;
+}
+
+/* 户外：路边木牌立在右侧草地上，比相框大一点 */
+.wall-sign {
+  right: 6%;
+  top: 34%;
+  width: 112rpx;
+  height: 112rpx;
 }
 
 .wall-frame-dot {
@@ -984,6 +1002,14 @@
   box-sizing: border-box;
 }
 
+.bg-sw-photo {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+}
+
 .bg-sw-wall {
   position: absolute;
   left: 0;
@@ -1012,6 +1038,7 @@
   background-image: repeating-linear-gradient(90deg, transparent 0, transparent 46rpx, rgba(43, 38, 34, 0.1) 46rpx, rgba(43, 38, 34, 0.1) 49rpx);
 }
 
+.bg-locked .bg-sw-photo,
 .bg-locked .bg-sw-wall,
 .bg-locked .bg-sw-wain,
 .bg-locked .bg-sw-floor {

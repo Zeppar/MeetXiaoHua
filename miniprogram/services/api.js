@@ -880,7 +880,9 @@ async function reattachCardImage(cardId, filePath) {
     originalPath: (!isEphemeralPath(stable) && stable) || cutoutFileId || stable,
     cutoutFileId: cutoutFileId || '',
     originalFileId: cutoutFileId || '',
-    mattingFailed: true
+    mattingFailed: true,
+    // 换了一张没抠的原图：旧的卡通形象不再对得上，清掉，小屋改显示这张照片
+    coat: null
   }
   const res = await updateCard(cardId, patch)
   if (!res || !res.card) throw new Error('补图保存失败')

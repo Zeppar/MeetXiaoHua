@@ -64,6 +64,8 @@ function getRecognizeConfig() {
       reidEnabled: String(process.env.CAT_REID_ENABLED || local.CAT_REID_ENABLED || '') === '1',
       // 默认轻量快速 u2netp；要更细可用 u2net / isnet-general-use
       model: process.env.REMBG_MODEL || local.REMBG_MODEL || 'u2netp',
+      // 粗抠先出、后台精修用的精细模型；设成 none 关掉精修（只出粗抠）
+      refineModel: process.env.REMBG_REFINE_MODEL || local.REMBG_REFINE_MODEL || 'birefnet-general-lite',
       // Alpha matting 边缘细化（更慢，边缘更干净）
       // 服务端加白边（仅 scripts/rembg-server.py 支持）
       border: String(process.env.REMBG_BORDER || local.REMBG_BORDER || 'true') === 'true',

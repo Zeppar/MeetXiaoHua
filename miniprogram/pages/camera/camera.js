@@ -15,6 +15,7 @@ const { makeStickerWithCloudMatting } = require('../../services/cloud-matting')
 const mattingMode = require('../../constants/matting-mode')
 const { isDevBuild } = require('../../utils/env')
 const onboarding = require('../../utils/onboarding')
+const catAvatar = require('../../utils/cat-avatar')
 
 // false：暂关闭云识别，只做抠图白边；改回 true 恢复识别
 const RECOGNITION_ENABLED = true
@@ -49,45 +50,9 @@ function stampDateText(d = new Date()) {
   return `${mm}.${dd}`
 }
 
-/** 把 timing 字符串数组解析成步骤列表 + 总耗时 */
-function buildTimingView(timingLines, fallbackTotalMs) {
-  const lines = Array.isArray(timingLines) ? timingLines : []
-  const steps = []
-  let totalMs = 0
-  lines.forEach((raw) => {
-    const s = String(raw || '').trim()
-    if (!s) return
-    const m = s.match(/^(.*?):\s*(\d+)\s*ms(.*)$/i)
-    if (m) {
-      const label = String(m[1] || '').trim()
-      const ms = Number(m[2]) || 0
-      const extra = String(m[3] || '').trim()
-      if (/总耗时/.test(label)) {
-        totalMs = ms
-        return
-      }
-      steps.push({
-        label,
-        ms,
-        text: `${label}  ${formatMs(ms)}${extra ? ' ' + extra : ''}`
-      })
-      return
-    }
-    steps.push({ label: s, ms: 0, text: s })
-  })
-  if (!totalMs && fallbackTotalMs != null) totalMs = Math.max(0, Number(fallbackTotalMs) || 0)
-  return {
-    steps,
-    totalMs,
-    totalText: totalMs ? `总耗时 ${formatMs(totalMs)}` : '',
-    lines
-  }
-}
-
 Page({
   data: {
-    // 耗时明细已去掉（识别中每 200ms setData 会卡）；抠图类型切换仍仅开发版
-    showTiming: false,
+    // 耗时明细只打在控制台（识别中频繁 setData 会卡）；抠图类型切换仍仅开发版
     showMattingPicker: isDevBuild(),
     state: 'ready', // ready | recognizing | preview | fail
     tempPath: '',
@@ -138,9 +103,6 @@ Page({
     doneText: copy.buttons.done,
     pageLoading: false,
     loadingText: copy.tips.pageLoading,
-    timingElapsedText: '',
-    timingSteps: [],
-    timingTotalText: '',
     showBreedPicker: false,
     breedOptions: CAT_BREEDS.slice()
   },
@@ -327,28 +289,24 @@ Page({
       tempPath,
       result: null,
       failMessage: '',
-      failCode: '',
-      timingSteps: [],
-      timingTotalText: ''
+      failCode: ''
     })
 
     const mode = resolveMode()
     this.recognizeTimer = setTimeout(() => {
       const elapsed = Date.now() - (this.mattingStartedAt || Date.now())
+      console.warn('[camera] timeout after', formatMs(elapsed))
       this.finishRecognize(token, {
         state: 'fail',
         failCode: 'TIMEOUT',
-        failMessage: RECOGNITION_ENABLED ? '识别超时，请重试' : '抠图超时，请重试',
-        timingElapsedText: `已用时 ${(elapsed / 1000).toFixed(1)}s`,
-        timingTotalText: `总耗时 ${formatMs(elapsed)}`,
-        timingSteps: this.data.timingSteps || []
+        failMessage: RECOGNITION_ENABLED ? '识别超时，请重试' : '抠图超时，请重试'
       })
     }, timeoutForMode(mode))
 
     const applyResult = (result) => {
       if (token !== this.recognizeToken) return
       const elapsed = Date.now() - (this.mattingStartedAt || Date.now())
-      const timingView = buildTimingView(result && result.timing, elapsed)
+      console.log('[camera] timing', formatMs(elapsed), (result && result.timing) || [])
 
       if (!result || !result.ok) {
         const code = (result && result.code) || 'MATTING_FAILED'
@@ -364,10 +322,7 @@ Page({
         this.finishRecognize(token, {
           state: 'fail',
           failCode: code,
-          failMessage,
-          timingSteps: timingView.steps,
-          timingTotalText: timingView.totalText || `总耗时 ${formatMs(elapsed)}`,
-          timingElapsedText: `已用时 ${(elapsed / 1000).toFixed(1)}s`
+          failMessage
         })
         return
       }
@@ -381,9 +336,6 @@ Page({
       this.finishRecognize(token, {
         state: 'preview',
         stampDate: stampDateText(),
-        timingSteps: timingView.steps,
-        timingTotalText: timingView.totalText || `总耗时 ${formatMs(elapsed)}`,
-        timingElapsedText: `已用时 ${(elapsed / 1000).toFixed(1)}s`,
         result: {
           breed: result.breed || (RECOGNITION_ENABLED ? '中华田园猫' : '待识别'),
           confidence: result.confidence || 0,
@@ -399,9 +351,7 @@ Page({
           refining,
           popSeq: 0,
           breedPending: !!result.breedPending,
-          notCat: !!result.notCat,
-          timing: timingView.lines,
-          timingTotalText: timingView.totalText || `总耗时 ${formatMs(elapsed)}`
+          notCat: !!result.notCat
         }
       })
       setTimeout(() => {
@@ -445,7 +395,7 @@ Page({
                 message:
                   sticker.code === 'DAILY_LIMIT'
                     ? sticker.message || '今天抠图次数用完了，明天再来吧'
-                    : this.data.showTiming
+                    : this.data.showMattingPicker
                       ? sticker.message || '本机 rembg 失败，请确认已启动 7001 服务'
                       : '抠图服务有点忙，请稍后再试',
                 timing
@@ -456,6 +406,8 @@ Page({
             const cutoutPath = (sticker && sticker.cutoutPath) || tempPath
             // 立刻结束转圈；品种稍后回填
             this._breedPending = true
+            this._breedSlow = false
+            this._breedTask = null
             this._notCat = false
             applyResult({
               ok: true,
@@ -474,13 +426,14 @@ Page({
             })
 
             const breedStart = Date.now()
-            // 云识别卡住时别让保存按钮一直灰：8s 后先放开，晚到结果仍可回填
+            // 云识别卡住时别让保存按钮一直灰：8s 后先放开按钮，晚到结果仍可回填。
+            // 只放开按钮、不当作「已确认是猫」：真点保存时 _settleBreedBeforeSave 还会再等一会儿
             if (this._breedUnlockTimer) clearTimeout(this._breedUnlockTimer)
             this._breedUnlockTimer = setTimeout(() => {
               if (token !== this.recognizeToken) return
               if (!this._breedPending) return
               if (this.data.state !== 'preview' || !this.data.result) return
-              this._breedPending = false
+              this._breedSlow = true
               this.setData({
                 ...(this.data.result.breedManual ? {} : { 'result.breed': '待识别' }),
                 'result.breedPending': false,
@@ -489,7 +442,7 @@ Page({
             }, 8000)
 
             // 不用页面 canvas，避免和抠图抢同一块 2d 节点
-            api
+            this._breedTask = api
               .recognizeBreedOnly({ filePath: tempPath })
               .then((cloud) => {
                 if (token !== this.recognizeToken) return
@@ -504,8 +457,6 @@ Page({
                 const petType = String((cloud && cloud.petType) || '')
                 const code = String((cloud && cloud.code) || '')
                 const breedMs = Date.now() - breedStart
-                const steps = (this.data.timingSteps || []).slice()
-                steps.push({ text: `百度品种识别: ${breedMs}ms` })
 
                 // 硬拦截只针对「明确非猫」（如狗）。
                 // 光 NO_CAT / 找不到猫咪 ≠ 一定是人：百度对不少真猫也会这样返回，
@@ -534,9 +485,8 @@ Page({
                   labels[0] && (labels[0].name || labels[0].Name)
                     ? `${labels[0].name || labels[0].Name}`
                     : ''
-                if (topLabel) steps.push({ text: `识别top: ${topLabel}` })
+                console.log('[camera] breed', `${breedMs}ms`, topLabel)
                 this.setData({
-                  timingSteps: steps,
                   ...(manual ? {} : { 'result.breed': notCat ? '待识别' : breed }),
                   'result.recognizedBreed': recognized ? breed : '',
                   'result.confidence': confidence,
@@ -692,20 +642,17 @@ Page({
       .catch((e) => ({ ok: false, message: (e && e.message) || '精细抠图失败' }))
       .then((r) => {
         if (token !== this.recognizeToken || !this.data.result) return
-        const steps = (this.data.timingSteps || []).slice()
         if (r && r.ok && r.cutoutPath) {
-          steps.push({ text: `后台精修(${r.model || 'refine'}): ${Date.now() - started}ms` })
+          console.log(`[camera] refine(${r.model || 'refine'}): ${Date.now() - started}ms`)
           this.setData({
-            timingSteps: steps,
             'result.cutoutPath': r.cutoutPath,
             'result.mattingFailed': false,
             'result.refining': false,
             'result.popSeq': ((this.data.result && this.data.result.popSeq) || 0) + 1
           })
         } else {
-          steps.push({ text: `后台精修失败: ${(r && r.message) || ''}` })
+          console.warn('[camera] refine failed', (r && r.message) || '')
           this.setData({
-            timingSteps: steps,
             'result.cutoutPath': quickCutoutPath || this.data.tempPath,
             'result.refining': false,
             'result.popSeq': ((this.data.result && this.data.result.popSeq) || 0) + 1,
@@ -738,6 +685,8 @@ Page({
     this._refinePromise = null
     this._catMatch = null
     this._breedPending = false
+    this._breedSlow = false
+    this._breedTask = null
     this._notCat = false
     if (this._breedUnlockTimer) {
       clearTimeout(this._breedUnlockTimer)
@@ -756,10 +705,7 @@ Page({
       showNoteModal: false,
       showPlaceModal: false,
       checkingMatches: false,
-      catMatches: [],
-      timingElapsedText: '',
-      timingSteps: [],
-      timingTotalText: ''
+      catMatches: []
     })
   },
 
@@ -804,16 +750,13 @@ Page({
   async onSaveStart() {
     const { state, result, checkingMatches, catMatches, showNoteModal, showPlaceModal } = this.data
     if (state !== 'preview' || !result || this._saving || checkingMatches || catMatches.length || showNoteModal || showPlaceModal) return
+    const token = this.recognizeToken
     // 识别未完成 / 明确非猫：禁止入库（实例标记防 setData 竞态）
-    if (this._breedPending || result.breedPending || result.breed === '识别中…') {
-      wx.showToast({ title: '还在识别，稍等一下', icon: 'none' })
-      return
-    }
-    if (this._notCat || result.notCat) {
+    if (!(await this._settleBreedBeforeSave(token))) return
+    if (this._notCat || this.data.result.notCat) {
       wx.showToast({ title: '未识别为猫，不能保存', icon: 'none' })
       return
     }
-    const token = this.recognizeToken
     // 第一只猫：图鉴是空的，查重、备注、地点都跳过，点一下就收下
     if (await this._isFirstCat()) {
       if (token !== this.recognizeToken) return
@@ -843,6 +786,37 @@ Page({
     }
     this.setData({ checkingMatches: false, catMatches: matches })
     if (!matches.length) this.onAddNewCat()
+  },
+
+  /**
+   * 保存前确认「是不是猫」：
+   * - 识别还没过 8 秒：按钮本来就灰，提示稍等
+   * - 已超过 8 秒（按钮已放开）：再等识别最多 6 秒，判成非猫就拦下；
+   *   仍没结果就按「待识别」保存，和识别接口失败时一样，免得真猫被一直卡住
+   * 返回 false 表示这次不保存。
+   */
+  async _settleBreedBeforeSave(token) {
+    const pending = () => this._breedPending || (this.data.result && this.data.result.breed === '识别中…')
+    if (!pending()) return true
+    if (!this._breedSlow || !this._breedTask) {
+      wx.showToast({ title: '还在识别，稍等一下', icon: 'none' })
+      return false
+    }
+    this._saving = true
+    wx.showLoading({ title: '确认一下是不是猫…', mask: true })
+    try {
+      await Promise.race([this._breedTask, new Promise((r) => setTimeout(r, 6000))])
+    } finally {
+      wx.hideLoading()
+      this._saving = false
+    }
+    if (token !== this.recognizeToken || this.data.state !== 'preview' || !this.data.result) return false
+    if (this._breedPending) {
+      // 还是没回来：放行为待识别。晚到的结果若判成非猫，在真正写入前（persistCard）仍会拦下
+      this._breedPending = false
+      this._breedTask = null
+    }
+    return true
   },
 
   async _isFirstCat() {
@@ -1034,6 +1008,16 @@ Page({
     })
   },
 
+  /** 保存时就用本地精抠贴纸算好小屋卡通形象，进小屋不用再等；抠图失败（原图）不做卡通。最多等 1.5 秒，算不出交给小屋兜底 */
+  async _coatForSave(r, breedPending) {
+    if (!r || r.mattingFailed || !r.cutoutPath) return null
+    const job = catAvatar
+      .extractCoat(r.cutoutPath, { breed: breedPending ? '' : r.breed, seed: r.cutoutPath })
+      .catch(() => null)
+    const timeout = new Promise((resolve) => setTimeout(() => resolve(null), 1500))
+    return Promise.race([job, timeout])
+  },
+
   async persistCard() {
     // 同步锁：setData 是异步的，且下面要 await 定位，两次快速点击都会穿过 data.saving
     if (this._saving || this.data.saving || !this.data.result) return
@@ -1059,6 +1043,8 @@ Page({
     const r = this.data.result
     // 识别还没回来就保存：别把占位文案「识别中…」当品种永久存下来
     const breedPending = r.breed === '识别中…'
+    const coat = await this._coatForSave(r, breedPending)
+    if (token !== this.recognizeToken) return
     try {
       const { card } = await api.createCard({
         breed: breedPending ? '待识别' : r.breed,
@@ -1073,7 +1059,8 @@ Page({
         placeText: this.data.placeText,
         geo: this.data.geo,
         photoIdentity: this._catMatch && this._catMatch.identity,
-        fromAlbum: !!this._fromAlbum
+        fromAlbum: !!this._fromAlbum,
+        coat
       })
       wx.hideLoading()
       this.setData({ saving: false })

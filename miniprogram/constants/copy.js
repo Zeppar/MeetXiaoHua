@@ -27,7 +27,7 @@ module.exports = {
     backHome: '返回首页'
   },
   tips: {
-    recognizing: '精细抠图中，大约几秒…',
+    recognizing: '正在抠图，贴纸马上就好…',
     unclear: '没看清，靠近一点再拍一张',
     noCat: '找不到猫咪',
     headOnly: '请拍到猫咪的身体，不要只拍头',

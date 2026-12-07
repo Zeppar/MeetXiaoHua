@@ -2,7 +2,7 @@ const api = require('../../services/api')
 const { isDevBuild, isOutingTest } = require('../../utils/env')
 const cache = require('../../services/storage-cache')
 const copy = require('../../constants/copy')
-const { BACKGROUNDS, isUnlocked, getUnlockNeed } = require('../../constants/backgrounds')
+const { BACKGROUNDS, isUnlocked, getUnlockNeed, resolveBgId, isOutdoorBg } = require('../../constants/backgrounds')
 const { COPY: outingCopy, DEBUG_FAST } = require('../../constants/outing')
 const { mergeLayout, serializeLayout } = require('../../constants/furniture')
 const { ACTION_LIST, toBars, DEFAULT_CARE, intimacyView } = require('../../services/care-engine')
@@ -90,6 +90,7 @@ Page({
     decorLabel: copy.buttons.decor,
     decorDone: copy.buttons.decorDone,
     currentBgId: 'default',
+    sceneOutdoor: true,
     sceneBg: sceneGradient('default'),
     displayImage: '',
     displayBreed: '',
@@ -445,7 +446,7 @@ Page({
   /** 小屋里这只猫用什么图：卡通模式且有毛色 → 小屋分身；否则真猫贴纸 */
   _catImage(card) {
     const real = pickCardImage(card) || ''
-    if (!card || this._roomStyle === 'photo') return real
+    if (!card || this._roomStyle === 'photo' || card.mattingFailed) return real
     return catAvatar.avatarUri(card.coat) || real
   },
 
@@ -481,10 +482,11 @@ Page({
     api.updateProfile({ roomStyle: next }).catch((e) => console.warn('[room] save room style', e))
   },
 
-  /** 旧猫卡还没有毛色：从贴纸里读一次，双写进猫卡，之后小屋就能画分身 */
+  /** 猫卡还没有毛色，或是旧版（只有颜色没有头 / 身体等部件）：从贴纸里读一次，双写进猫卡 */
   async _ensureCoats(cards) {
     if (this._coatBusy) return
-    const todo = (cards || []).filter((c) => c && c._id && !catAvatar.normalizeCoat(c.coat) &&
+    // 没抠出来的原图卡（mattingFailed）读不出猫的轮廓，不做卡通，小屋直接放照片
+    const todo = (cards || []).filter((c) => c && c._id && !c.mattingFailed && !catAvatar.isCoatCurrent(c.coat) &&
       !(this._coatTried || {})[c._id] && pickCardImage(c) && !String(c._id).startsWith('debug_'))
     if (!todo.length) return
     this._coatBusy = true
@@ -493,8 +495,9 @@ Page({
     try {
       for (const card of todo) {
         this._coatTried[card._id] = true
-        const coat = await catAvatar.extractCoat(pickCardImage(card)).catch(() => null)
+        let coat = await catAvatar.extractCoat(pickCardImage(card), { breed: card.breed, seed: card._id }).catch(() => null)
         if (!coat || this.__mxhUnloaded) continue
+        coat = catAvatar.keepCustomParts(card.coat, coat)
         await api.updateCard(card._id, { coat }).catch((e) => console.warn('[room] save coat', e))
         updated++
       }
@@ -612,7 +615,7 @@ Page({
     if (this.data.roomStyle !== this._roomStyle) this.setData({ roomStyle: this._roomStyle })
     // 背景按「一共遇见几次」解锁：真实再遇见同一只猫也算
     const encounterTotal = encounterSummary(cards || []).encounterTotal
-    const currentBgId = user.roomBackgroundId || 'default'
+    const currentBgId = resolveBgId(user.roomBackgroundId || 'default')
     const backgrounds = BACKGROUNDS.map((b) => {
       const unlocked = isUnlocked(b, encounterTotal)
       const need = getUnlockNeed(b, encounterTotal)
@@ -637,6 +640,7 @@ Page({
       this.setData(
         {
           currentBgId,
+          sceneOutdoor: isOutdoorBg(currentBgId),
           backgrounds,
           sceneBg,
           furniture,
@@ -679,6 +683,7 @@ Page({
       this.setData(
         {
           currentBgId,
+          sceneOutdoor: isOutdoorBg(currentBgId),
           backgrounds,
           sceneBg,
           furniture,
@@ -761,6 +766,7 @@ Page({
 
     const patch = {
       currentBgId,
+      sceneOutdoor: isOutdoorBg(currentBgId),
       backgrounds,
       sceneBg,
       furniture,
@@ -1078,6 +1084,7 @@ Page({
     this.setData({
       showBgPanel: false,
       currentBgId: id,
+      sceneOutdoor: isOutdoorBg(id),
       sceneBg: sceneGradient(id, this.data.backgrounds)
     })
     wx.showToast({ title: copy.tips.switchBgOk, icon: 'none' })

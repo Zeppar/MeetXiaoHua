@@ -8,9 +8,9 @@ const FRIEND_THRESHOLD = MEET_INTIMACY * (CLOSE_AT - 1) + 1
 
 /** 故事角色：附近没有真实小屋可去时会遇见。形象由毛色画出来，不冒充真实用户的猫 */
 const STORY_CATS = [
-  { cardId: 'story_maituan', name: '麦团', breed: '橘猫', coat: { body: '#f2a24f', belly: '#fff0d9', stripe: '#cf7427', pattern: 'tabby' } },
-  { cardId: 'story_nuomi', name: '糯米', breed: '中华田园猫', coat: { body: '#faf5ec', belly: '#ffffff', stripe: '#d8cbb8', pattern: 'solid' } },
-  { cardId: 'story_zhi', name: '芝麻', breed: '狸花猫', coat: { body: '#9b8a76', belly: '#e9dfd0', stripe: '#4c4036', pattern: 'tabby' } }
+  { cardId: 'story_maituan', name: '麦团', breed: '橘猫', coat: { body: '#f2a24f', belly: '#fff0d9', stripe: '#cf7427', pattern: 'tabby', head: 'chubby', pose: 'loaf', tail: 'wrap', eyes: 'smile' } },
+  { cardId: 'story_nuomi', name: '糯米', breed: '中华田园猫', coat: { body: '#faf5ec', belly: '#ffffff', stripe: '#d8cbb8', pattern: 'solid', head: 'fluffy', pose: 'sit', tail: 'curl', eyes: 'open' } },
+  { cardId: 'story_zhi', name: '芝麻', breed: '狸花猫', coat: { body: '#9b8a76', belly: '#e9dfd0', stripe: '#4c4036', pattern: 'tabby', head: 'slim', pose: 'lie', tail: 'up', eyes: 'open' } }
 ].map((cat) => ({ ...cat, image: '', kind: 'illustration', simulated: true }))
 
 function catSnapshot(card) {

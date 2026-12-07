@@ -26,6 +26,21 @@ const { formatDateShort } = require('../../utils/format')
 const PLACE_HERE_WINDOW_MS = 30 * 60 * 1000
 const nav = require('../../utils/navigate')
 const pageLoad = require('../../utils/page-load')
+const catAvatar = require('../../utils/cat-avatar')
+
+/** 「换个样子」里每一组部件的名字；花色跟着照片走，不让改 */
+const DRESS_GROUPS = [
+  { key: 'head', title: '头型', names: { round: '圆脸', chubby: '胖脸', slim: '尖脸', fluffy: '长毛', fold: '折耳' } },
+  { key: 'pose', title: '姿势', names: { sit: '坐着', loaf: '揣手', lie: '趴着' } },
+  { key: 'tail', title: '尾巴', names: { curl: '卷尾', up: '翘尾', wrap: '绕身' } },
+  { key: 'eyes', title: '眼睛', names: { smile: '眯眼', open: '圆眼' } }
+]
+const DRESS_OPTIONS = { head: catAvatar.HEADS, pose: catAvatar.POSES, tail: catAvatar.TAILS, eyes: catAvatar.EYES }
+
+/** 能不能给它换卡通样子：抠图失败的原图卡在小屋里直接放照片，没有卡通 */
+function canDressUp(card) {
+  return !!(card && !card.mattingFailed && pickCardImage(card) && String(card._id).indexOf('debug_') !== 0)
+}
 
 function withSavedName(card) {
   if (!card) return card
@@ -103,7 +118,13 @@ Page({
     saveText: copy.buttons.save,
     pageLoading: false,
     loadingText: copy.tips.pageLoading,
-    showConfidence: false
+    showConfidence: false,
+    avatarImage: '',
+    canDressUp: false,
+    showDress: false,
+    dressPreview: '',
+    dressGroups: [],
+    dressBusy: false
   },
 
   cardId: '',
@@ -226,7 +247,9 @@ Page({
         today: memorialUtil.toPickerDate(Date.now()),
         // 没有地点：不替用户猜，给两个补法；超过 30 分钟就不提供「记下这里」
         needPlace: !normalizeGeo(named.geo) && String(this.cardId).indexOf('debug_') !== 0,
-        canPlaceHere: Date.now() - (Number(named.shotAt) || 0) <= PLACE_HERE_WINDOW_MS
+        canPlaceHere: Date.now() - (Number(named.shotAt) || 0) <= PLACE_HERE_WINDOW_MS,
+        canDressUp: canDressUp(named),
+        avatarImage: canDressUp(named) ? catAvatar.avatarUri(named.coat) : ''
       })
       this._shareCover = ''
       this._prepareShareCover()
@@ -242,6 +265,109 @@ Page({
         }, 4200)
       }
     })
+  },
+
+  // ---------- 小屋形象：换个样子 ----------
+
+  /** 打开「换个样子」：还没有毛色（或是旧版）就先从贴纸读一次 */
+  async onDressUp() {
+    const card = this.data.card
+    if (!canDressUp(card) || this.data.dressBusy) return
+    let coat = catAvatar.normalizeCoat(card.coat)
+    if (!coat || !catAvatar.isCoatCurrent(coat)) {
+      this.setData({ dressBusy: true })
+      wx.showLoading({ title: '看看它的毛色…', mask: true })
+      const fresh = await catAvatar
+        .extractCoat(pickCardImage(card), { breed: card.breed, seed: card._id })
+        .catch(() => null)
+      wx.hideLoading()
+      this.setData({ dressBusy: false })
+      if (this.__mxhUnloaded) return
+      coat = fresh ? catAvatar.keepCustomParts(coat, fresh) : coat
+    }
+    if (!coat) {
+      wx.showToast({ title: '这张贴纸读不出毛色，换张清楚的照片试试', icon: 'none' })
+      return
+    }
+    this._dressBase = coat
+    this._dressPick = catAvatar.partsOf(coat)
+    this._renderDress({ showDress: true })
+  },
+
+  /** 预览和每个选项的缩略图：缩略图 = 当前选中的样子只换这一处 */
+  _renderDress(extra) {
+    const base = this._dressBase
+    const pick = this._dressPick
+    if (!base || !pick) return
+    const groups = DRESS_GROUPS.map((g) => ({
+      key: g.key,
+      title: g.title,
+      options: DRESS_OPTIONS[g.key].map((v) => ({
+        v,
+        name: g.names[v] || v,
+        on: pick[g.key] === v,
+        img: catAvatar.avatarUri({ ...base, ...pick, [g.key]: v })
+      }))
+    }))
+    this.setData({
+      ...(extra || {}),
+      dressPreview: catAvatar.avatarUri({ ...base, ...pick }),
+      dressGroups: groups
+    })
+  },
+
+  onDressPick(e) {
+    const { key, v } = (e && e.currentTarget && e.currentTarget.dataset) || {}
+    if (!this._dressPick || !DRESS_OPTIONS[key] || DRESS_OPTIONS[key].indexOf(v) < 0) return
+    if (this._dressPick[key] === v) return
+    this._dressPick = { ...this._dressPick, [key]: v }
+    this._renderDress()
+  },
+
+  onDressCancel() {
+    this.setData({ showDress: false })
+  },
+
+  async onDressSave() {
+    if (!this._dressBase || this.data.dressBusy) return
+    const coat = { ...this._dressBase, ...this._dressPick, custom: 1, v: catAvatar.COAT_VERSION }
+    await this._saveCoat(coat, '换好啦，小屋里就是这个样子')
+  },
+
+  /** 恢复自动：丢掉手选的部件，按照片和品种重新算 */
+  async onDressAuto() {
+    const card = this.data.card
+    if (!card || this.data.dressBusy) return
+    this.setData({ dressBusy: true })
+    const fresh = await catAvatar
+      .extractCoat(pickCardImage(card), { breed: card.breed, seed: card._id })
+      .catch(() => null)
+    this.setData({ dressBusy: false })
+    if (this.__mxhUnloaded) return
+    const base = this._dressBase || {}
+    // 读不出照片：保留颜色，部件交给颜色哈希
+    const coat = fresh || { body: base.body, belly: base.belly, stripe: base.stripe, pattern: base.pattern, patch: base.patch }
+    await this._saveCoat(coat, '已恢复自动形象')
+  },
+
+  /** 毛色双写进猫卡（本地先写、云端同步） */
+  async _saveCoat(coat, toast) {
+    this.setData({ dressBusy: true })
+    try {
+      const res = await api.updateCard(this.cardId, { coat })
+      const saved = (res && res.card && res.card.coat) || catAvatar.normalizeCoat(coat)
+      if (this.__mxhUnloaded) return
+      this.setData({
+        showDress: false,
+        'card.coat': saved,
+        avatarImage: catAvatar.avatarUri(saved)
+      })
+      wx.showToast({ title: toast, icon: 'none' })
+    } catch (err) {
+      wx.showToast({ title: (err && err.message) || '没保存上，再试一次', icon: 'none' })
+    } finally {
+      if (!this.__mxhUnloaded) this.setData({ dressBusy: false })
+    }
   },
 
   onOutingHistory() {
