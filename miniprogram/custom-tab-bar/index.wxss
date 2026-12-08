@@ -3,7 +3,7 @@
  * 这里把用到的几个同步定义一份（值与 app.wxss 保持一致）。
  */
 .dock-wrap {
-  --color-muted: #9a8f84;
+  --color-muted: #7a6e63;
   --color-primary: #f08a4b;
   --color-primary-deep: #e8743a;
   --color-title: #2b2622;

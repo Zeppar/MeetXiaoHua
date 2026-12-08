@@ -1,4 +1,5 @@
 const api = require('../../services/api')
+const { track } = require('../../utils/track')
 const cache = require('../../services/storage-cache')
 const copy = require('../../constants/copy')
 const { COPY: outingCopy } = require('../../constants/outing')
@@ -146,6 +147,7 @@ Page({
     const imageUrl = this._shareCover ||
       (/^(wxfile|https?):/.test(this.data.displayImage || '') ? this.data.displayImage : undefined)
     const kind = e && e.target && e.target.dataset && e.target.dataset.kind
+    track('share', { kind: kind === 'invite' ? 'invite' : 'card', from: 'detail' })
     const count = this.data.encounterCount || 1
     // 标题不带地点：分享出去的东西都不暴露相遇位置
     const fallback = {
@@ -159,7 +161,7 @@ Page({
         ...fallback,
         promise: api.createShare({ kind: 'card', cardId: this.cardId })
           .then((res) => (res && res.shareId
-            ? { ...fallback, path: `/pages/share-card/share-card?s=${encodeURIComponent(res.shareId)}` }
+            ? { ...fallback, path: `/pages/share-card/share-card?s=${encodeURIComponent(res.shareId)}&ch=share_card` }
             : fallback))
           .catch(() => fallback)
       }
@@ -172,7 +174,7 @@ Page({
     return {
       ...invite,
       promise: api.createVisitInvite(this.cardId)
-        .then((res) => ({ ...invite, path: `/pages/room/room?invite=${encodeURIComponent(res.inviteId)}` }))
+        .then((res) => ({ ...invite, path: `/pages/room/room?invite=${encodeURIComponent(res.inviteId)}&ch=share_invite` }))
         .catch((err) => {
           wx.showToast({ title: (err && err.message) || '邀请没生成，先分享猫卡', icon: 'none' })
           return fallback
@@ -237,6 +239,7 @@ Page({
         roomFull: occ.full,
         roomTag: isInRoom ? '在小屋里' : '',
         roomUnlocked: onboarding.isRoomUnlocked(),
+        socialUnlocked: onboarding.isSocialUnlocked(),
         // 纪念模式：陪伴了多久；相册导入 / 纪念的猫可以改「第一次见面」
         memorial: !!named.memorial,
         companionText: named.memorial
@@ -253,6 +256,7 @@ Page({
       })
       this._shareCover = ''
       this._prepareShareCover()
+      this._loadAcquaintances(named)
       if (this._askNameOnce) {
         this._askNameOnce = false
         // 第一只猫：贴纸落到纸上、爪印散开、盖邮戳，横幅说一句话，动效放完再请起名
@@ -471,6 +475,7 @@ Page({
   /** 生成海报：带小程序码（云端生成失败就写「微信搜索」），交给微信的分享图片菜单 */
   async onMakePoster() {
     if (this._postering || !this.data.card) return
+    track('share', { kind: 'poster', from: 'detail' })
     this._postering = true
     wx.showLoading({ title: '正在做海报', mask: true })
     try {
@@ -497,6 +502,29 @@ Page({
     } finally {
       this._postering = false
     }
+  },
+
+  /** 「还有 N 个人也认识它」：只显示人数；结果在本机缓存半天，别每次打开都去比 */
+  _loadAcquaintances(card) {
+    if (!card || card.memorial || !normalizeGeo(card.geo)) {
+      if (this.data.acquaintances) this.setData({ acquaintances: 0 })
+      return
+    }
+    const key = 'mxh_acq_' + this.cardId
+    try {
+      const cached = wx.getStorageSync(key)
+      if (cached && Date.now() - cached.at < 12 * 60 * 60 * 1000) {
+        this.setData({ acquaintances: cached.count })
+        return
+      }
+    } catch (e) { /* ignore */ }
+    const cardId = this.cardId
+    api.countAcquaintances(cardId).then((count) => {
+      if (this.__mxhUnloaded || cardId !== this.cardId) return
+      try { wx.setStorageSync(key, { count, at: Date.now() }) } catch (e) { /* ignore */ }
+      this.setData({ acquaintances: count })
+      if (count > 0) track('acquaintance_seen', { count })
+    })
   },
 
   onMoreActions() {

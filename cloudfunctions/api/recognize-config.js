@@ -61,7 +61,9 @@ function getRecognizeConfig() {
     },
     rembg: {
       url: process.env.REMBG_URL || local.REMBG_URL || '',
-      reidEnabled: String(process.env.CAT_REID_ENABLED || local.CAT_REID_ENABLED || '') === '1',
+      // 熟面孔特征比对：默认开（rembg-server 没配 CAT_REID_MODEL 时会回 503，小程序自动退回哈希查重）；
+      // 设 CAT_REID_ENABLED=0 可关
+      reidEnabled: String(process.env.CAT_REID_ENABLED || local.CAT_REID_ENABLED || '1') !== '0',
       // 默认轻量快速 u2netp；要更细可用 u2net / isnet-general-use
       model: process.env.REMBG_MODEL || local.REMBG_MODEL || 'u2netp',
       // 粗抠先出、后台精修用的精细模型；设成 none 关掉精修（只出粗抠）

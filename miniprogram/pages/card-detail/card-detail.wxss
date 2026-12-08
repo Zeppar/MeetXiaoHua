@@ -341,6 +341,11 @@
   margin-top: 8rpx;
 }
 
+.acq-line {
+  color: var(--color-blush-ink, #b8506a);
+  font-weight: 700;
+}
+
 /* 分享 / 邀请 */
 .share-pair {
   margin-top: var(--space-2);

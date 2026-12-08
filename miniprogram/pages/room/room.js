@@ -1,4 +1,6 @@
 const api = require('../../services/api')
+const { track } = require('../../utils/track')
+const subscribe = require('../../utils/subscribe')
 const { isDevBuild, isOutingTest } = require('../../utils/env')
 const cache = require('../../services/storage-cache')
 const copy = require('../../constants/copy')
@@ -157,6 +159,9 @@ Page({
     /** 当前互动目标（点哪只就是哪只，不必整页刷新换位） */
     careCardId: '',
     catAway: false,
+    // 订阅提醒：配了模板才显示；这一趟问过了就不再显示
+    canRemind: subscribe.canAsk(['cat_home', 'visitor']),
+    remindAsked: false,
     awayCatName: '',
     awayCatImage: '',
     outingCardId: ''
@@ -213,6 +218,7 @@ Page({
     this._pendingInvite = ''
     try {
       const res = await api.acceptVisitInvite(inviteId)
+      track('invite_accept', {})
       if (res && res.toast) wx.showToast({ title: res.toast, icon: 'none' })
       this.refresh()
     } catch (err) {
@@ -223,6 +229,7 @@ Page({
   /** 分享明信片 / 邀请好友来看小屋 */
   onShareAppMessage(e) {
     const kind = e && e.target && e.target.dataset && e.target.dataset.kind
+    track('share', { kind: kind || 'room', from: 'room' })
     const report = this.data.report
     if (kind === 'postcard' && report) {
       const base = {
@@ -243,7 +250,7 @@ Page({
           }
         })
           .then((res) => (res && res.shareId
-            ? { ...base, path: `/pages/share-card/share-card?s=${encodeURIComponent(res.shareId)}` }
+            ? { ...base, path: `/pages/share-card/share-card?s=${encodeURIComponent(res.shareId)}&ch=share_postcard` }
             : base))
           .catch(() => base)
       }
@@ -601,6 +608,14 @@ Page({
     wx.showToast({ title: outingCopy.outTap, icon: 'none' })
   },
 
+  /** 它回来 / 有猫来串门时发微信提醒（一次性订阅，每点一次只提醒一次） */
+  onRemindMe() {
+    this.setData({ remindAsked: true })
+    subscribe.askReminders(['cat_home', 'visitor']).then((accepted) => {
+      if (accepted.length) wx.showToast({ title: '它回来时会告诉你', icon: 'none' })
+    })
+  },
+
 
   outHintOf(phase) {
     if (phase === 'visiting') return outingCopy.outVisiting
@@ -652,6 +667,7 @@ Page({
           myCatStatus: 'none',
           outingPhase: 'none',
           catAway: false,
+          remindAsked: false,
           awayCatName: '',
           awayCatImage: '',
           outingCardId: '',
@@ -695,6 +711,7 @@ Page({
           outingPhase: 'home',
           outHint: this.outHintOf('home'),
           catAway: false,
+          remindAsked: false,
           awayCatName: '',
           awayCatImage: '',
           outingCardId: '',
@@ -797,6 +814,7 @@ Page({
     }
 
     if (room.autoShowReport && room.unreadReport && !this.data.showReport) {
+      track('postcard_open', { auto: true })
       patch.showReport = true
       patch.report = { ...room.unreadReport, postcard: formatOutingPostcard(room.unreadReport) }
       patch.reportAuto = true
@@ -951,6 +969,7 @@ Page({
         this.refresh()
         return
       }
+      track('postcard_open', { auto: false })
       this.setData({
         showReport: true,
         report: { ...room.unreadReport, postcard: formatOutingPostcard(room.unreadReport) },

@@ -3,9 +3,13 @@
  * 解锁后记在本地，之后猫变少（送去流浪）也不会再锁回去
  */
 const cache = require('../services/storage-cache')
+const { track } = require('./track')
 
 const ROOM_UNLOCK_CATS = 2
+/** 猫友这类社交玩法：有 3 只猫再露出来，第一周先专心拍猫、养小屋 */
+const SOCIAL_UNLOCK_CATS = 3
 const KEY_ROOM_UNLOCKED = 'mxh_room_unlocked'
+const KEY_SOCIAL_UNLOCKED = 'mxh_social_unlocked'
 const KEY_ROOM_CELEBRATED = 'mxh_room_unlock_celebrated'
 const KEY_FIRST_WELCOMED = 'mxh_first_cat_welcomed'
 
@@ -36,6 +40,18 @@ function isRoomUnlocked(cardCount) {
   const count = typeof cardCount === 'number' ? cardCount : cachedCardCount()
   if (count >= ROOM_UNLOCK_CATS) {
     writeFlag(KEY_ROOM_UNLOCKED)
+    track('room_unlocked', { cats: count })
+    return true
+  }
+  return false
+}
+
+/** 猫友入口：同样解锁后不再锁回去 */
+function isSocialUnlocked(cardCount) {
+  if (readFlag(KEY_SOCIAL_UNLOCKED)) return true
+  const count = typeof cardCount === 'number' ? cardCount : cachedCardCount()
+  if (count >= SOCIAL_UNLOCK_CATS) {
+    writeFlag(KEY_SOCIAL_UNLOCKED)
     return true
   }
   return false
@@ -62,7 +78,9 @@ function skipUnlockCelebration() {
 
 module.exports = {
   ROOM_UNLOCK_CATS,
+  SOCIAL_UNLOCK_CATS,
   isRoomUnlocked,
+  isSocialUnlocked,
   takeUnlockCelebration,
   takeFirstWelcome,
   skipUnlockCelebration,

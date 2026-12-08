@@ -1,5 +1,6 @@
 const api = require('../../services/api')
-const { findCatMatches } = require('../../services/cat-identity')
+const { findCatMatches, pickMatches } = require('../../services/cat-identity')
+const { track } = require('../../utils/track')
 const copy = require('../../constants/copy')
 const { UNKNOWN_LABEL, CAT_BREEDS } = require('../../constants/breeds')
 const {
@@ -280,6 +281,7 @@ Page({
   },
 
   startRecognize(tempPath) {
+    track('camera_shot', { fromAlbum: !!this._fromAlbum })
     const token = ++this.recognizeToken
     this.clearRecognizeTimer()
     this.startElapsedTimer()
@@ -307,6 +309,11 @@ Page({
       if (token !== this.recognizeToken) return
       const elapsed = Date.now() - (this.mattingStartedAt || Date.now())
       console.log('[camera] timing', formatMs(elapsed), (result && result.timing) || [])
+      if (result && result.ok) {
+        track('matting_ok', { ms: elapsed, failed: !!result.mattingFailed, provider: result.provider || '' })
+      } else {
+        track('matting_fail', { ms: elapsed, code: (result && result.code) || 'MATTING_FAILED' })
+      }
 
       if (!result || !result.ok) {
         const code = (result && result.code) || 'MATTING_FAILED'
@@ -387,7 +394,7 @@ Page({
             if (
               sticker &&
               !sticker.ok &&
-              (sticker.code === 'REMBG_UNREACHABLE' || sticker.code === 'TIMEOUT' || sticker.code === 'DAILY_LIMIT')
+              (sticker.code === 'REMBG_UNREACHABLE' || sticker.code === 'TIMEOUT' || sticker.code === 'BUSY' || sticker.code === 'DAILY_LIMIT')
             ) {
               applyResult({
                 ok: false,
@@ -709,6 +716,39 @@ Page({
     })
   },
 
+  /** 抠图服务忙 / 超时：先用原图存下这次相遇，不让用户白拍 */
+  onUseOriginal() {
+    const tempPath = this.data.tempPath
+    if (!tempPath) {
+      this.onRetake()
+      return
+    }
+    const token = ++this.recognizeToken
+    this._breedPending = false
+    this._notCat = false
+    track('matting_use_original', { code: this.data.failCode || '' })
+    this.finishRecognize(token, {
+      state: 'preview',
+      stampDate: stampDateText(),
+      result: {
+        breed: '待识别',
+        confidence: 0,
+        hint: '先用原图存下，抠图服务空了可以重拍一张',
+        mattingFailed: true,
+        cutoutPath: tempPath,
+        originalPath: tempPath,
+        provider: 'original',
+        refining: false,
+        popSeq: 0,
+        breedPending: false,
+        notCat: false
+      }
+    })
+    setTimeout(() => {
+      if (token === this.recognizeToken) this._startCatMatch(token, tempPath, { originalPath: tempPath, mattingFailed: true })
+    }, 0)
+  },
+
   onRetryRecognize() {
     if (!this.data.tempPath) {
       this.onRetake()
@@ -769,8 +809,14 @@ Page({
       return
     }
     this.setData({ checkingMatches: true })
-    const { identity, matches } = await this._startCatMatch(token)
+    // 已授权定位就顺手拿一下：熟面孔按「在不在它的地盘」调门槛
+    const [found] = await Promise.all([
+      this._startCatMatch(token),
+      isValidGeo(this.data.geo) ? null : this.ensureGeo({ silent: true }).catch(() => false)
+    ])
     if (token !== this.recognizeToken) return
+    const identity = found.identity
+    const matches = found.candidates ? pickMatches(found.candidates, this.data.geo) : found.matches
     this._catMatch.identity = identity
     const exact = matches.find((match) => match.exact)
     if (exact) {
@@ -871,6 +917,7 @@ Page({
     this._saving = false
     if (this.__mxhUnloaded) return
     this.setData({ saving: false, catMatches: [] })
+    track('reencounter', {})
     wx.showToast({ title: '又见到它了，亲密度大涨', icon: 'none' })
     nav.redirectTo(this, '/pages/card-detail/card-detail?id=' + encodeURIComponent(cardId))
   },
@@ -1064,6 +1111,12 @@ Page({
       })
       wx.hideLoading()
       this.setData({ saving: false })
+      track('card_saved', {
+        nth: onboarding.cachedCardCount(),
+        fromAlbum: !!this._fromAlbum,
+        mattingFailed: !!r.mattingFailed,
+        hasGeo: !savedWithoutGeo
+      })
       if (savedWithoutGeo) wx.showToast({ title: copy.tips.savedWithoutGeo, icon: 'none' })
       const first = this._firstCat ? '&first=1' : ''
       this._firstCat = false

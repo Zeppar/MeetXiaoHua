@@ -14,7 +14,7 @@ page {
   --color-title: #2b2622; /* 暖墨 */
   --color-text: #4a423b;
   --color-text-2: #6b6158;
-  --color-muted: #9a8f84;
+  --color-muted: #7a6e63; /* 米白底上 4.7:1，户外阳光下也看得清（原 #9a8f84 只有 2.9:1） */
   --color-line: rgba(120, 95, 70, 0.14);
   --color-border: rgba(120, 95, 70, 0.14);
   --color-press: rgba(120, 95, 70, 0.08);
@@ -23,7 +23,7 @@ page {
   --color-primary-deep: #e8743a;
   --color-primary-ink: #b8551f; /* 浅底上的橙字 */
   --color-primary-soft: #fdebdd;
-  --color-on-primary: #ffffff;
+  --color-on-primary: #2b2622; /* 橙底上用暖墨字：约 6:1；白字只有 3:1 */
 
   --color-mint: #7cc6a4; /* 成功 / 在家 */
   --color-mint-ink: #2f7d5c;
@@ -51,7 +51,7 @@ page {
   --sticker-shadow: drop-shadow(0 6rpx 10rpx rgba(80, 50, 20, 0.22));
 
   /* —— 字号阶梯（最小 20rpx） —— */
-  --font-2xs: 20rpx;
+  --font-2xs: 22rpx; /* 20rpx ≈ 10px 在户外太小 */
   --font-xs: 22rpx;
   --font-sm: 24rpx;
   --font-md: 28rpx;
@@ -283,7 +283,7 @@ page {
   white-space: nowrap;
   box-sizing: border-box;
 }
-.chip-on { color: #fff; background: var(--color-primary-deep); border-color: var(--color-primary-deep); font-weight: 700; }
+.chip-on { color: var(--color-on-primary); background: var(--color-primary-deep); border-color: var(--color-primary-deep); font-weight: 700; }
 
 .tag {
   display: inline-flex;

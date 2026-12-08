@@ -3,9 +3,17 @@
     "openapi": [
       "wxacode.getUnlimited",
       "security.msgSecCheck",
-      "security.mediaCheckAsync"
+      "security.mediaCheckAsync",
+      "subscribeMessage.send"
     ]
   },
   "timeout": 60,
-  "memorySize": 256
+  "memorySize": 256,
+  "triggers": [
+    {
+      "name": "reminderTick",
+      "type": "timer",
+      "config": "0 */10 * * * * *"
+    }
+  ]
 }

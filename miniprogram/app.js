@@ -1,5 +1,6 @@
 const api = require('./services/api')
 const cache = require('./services/storage-cache')
+const tracker = require('./utils/track')
 
 App({
   globalData: {
@@ -9,7 +10,8 @@ App({
     privacyAgreed: false
   },
 
-  onLaunch() {
+  onLaunch(options) {
+    tracker.setLaunch(options)
     this.globalData.privacyAgreed = cache.isPrivacyAgreed()
 
     // 云开发环境 ID：开通后填入；空则本地模式（识别也会跳过腾讯云）
@@ -32,6 +34,25 @@ App({
     }
 
     this.bootstrap()
+  },
+
+  onShow(options) {
+    tracker.setLaunch(options)
+    const cards = cache.getCachedCards()
+    try {
+      if (!wx.getStorageSync('mxh_first_open')) {
+        wx.setStorageSync('mxh_first_open', Date.now())
+        tracker.track('first_open', {})
+      }
+    } catch (e) { /* ignore */ }
+    tracker.track('app_open', {
+      cats: Array.isArray(cards) ? cards.length : 0,
+      firstCh: tracker.firstChannel()
+    })
+  },
+
+  onHide() {
+    tracker.flush()
   },
 
   async bootstrap() {

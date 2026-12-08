@@ -3,6 +3,7 @@ const { pickCardImage } = require('../utils/card-media')
 const { cardDisplayName } = require('../utils/format')
 const { getOpenId } = require('./local-store')
 const api = require('./api')
+const REID = require('../constants/reid')
 
 const SIZE = 32
 const CACHE_KEY = 'mxh_photo_identity_refs_v1'
@@ -238,13 +239,49 @@ function matchPhoto(identity, reference, vector) {
   const foreground = hashDistance(identity.foreground, reference.foreground)
   const whole = hashDistance(identity.photo, reference.photo)
   const color = colorDistance(identity.color, reference.color)
-  if (similarity >= 0.8) return { exact: false, score: similarity }
   if ((whole <= 6 && color <= 20) || (foreground <= 12 && color <= 20)) {
-    return { exact: false, score: 0.95 - Math.min(whole, foreground) / 64 }
+    // 几乎同一张照片：比特征相似度更可信
+    return { exact: false, score: Math.max(similarity, 0.95 - Math.min(whole, foreground) / 64) }
   }
+  // 特征相似度够得上候选；最后算不算「是它」要看位置（pickMatches）
+  if (similarity >= REID.EMBED_MIN) return { exact: false, score: similarity, embed: true }
   return null
 }
 
+function distanceKm(a, b) {
+  if (!a || !b) return -1
+  const lat1 = Number(a.lat), lng1 = Number(a.lng), lat2 = Number(b.lat), lng2 = Number(b.lng)
+  if (![lat1, lng1, lat2, lng2].every(Number.isFinite)) return -1
+  const rad = Math.PI / 180
+  const x = (lng2 - lng1) * rad * Math.cos((lat1 + lat2) / 2 * rad)
+  const y = (lat2 - lat1) * rad
+  return Math.sqrt(x * x + y * y) * 6371
+}
+
+/**
+ * 按位置先验挑出最多 3 个「是不是它」：
+ * 特征相似度的门槛随距离变化，排序时近处的猫略微靠前。
+ */
+function pickMatches(candidates, geo) {
+  return (candidates || [])
+    .map((match) => {
+      if (match.exact) return match
+      const km = distanceKm(geo, match.geo)
+      const near = km >= 0 && km <= REID.NEAR_KM
+      const far = km > REID.FAR_KM
+      if (match.embed) {
+        const threshold = near ? REID.NEAR_THRESHOLD : far ? REID.FAR_THRESHOLD : REID.THRESHOLD
+        if (match.score < threshold) return null
+      }
+      const rank = match.score + (near ? REID.GEO_BONUS : far ? -REID.GEO_BONUS : 0)
+      return { ...match, rank, near }
+    })
+    .filter(Boolean)
+    .sort((a, b) => (b.rank || b.score) - (a.rank || a.score))
+    .slice(0, 3)
+}
+
+/** 所有够格的候选（不截断、不看位置）；最后由 pickMatches 定 */
 function rankMatches(identity, cards, legacy = {}) {
   if (!identity) return []
   const vector = embeddingVector(identity)
@@ -258,9 +295,11 @@ function rankMatches(identity, cards, legacy = {}) {
       const match = matchPhoto(identity, reference, vector)
       if (match && (!best || match.score > best.score)) best = match
     }
-    if (best) matches.push({ ...best, id: card._id, name: cardDisplayName(card), image: pickCardImage(card) })
+    if (best) {
+      matches.push({ ...best, id: card._id, name: cardDisplayName(card), image: pickCardImage(card), geo: card.geo || null })
+    }
   }
-  return matches.sort((a, b) => b.score - a.score).slice(0, 3)
+  return matches.sort((a, b) => b.score - a.score)
 }
 
 function cachedReferences() {
@@ -289,7 +328,7 @@ async function findCatMatches(paths, options = {}) {
     timed(() => preparePhoto(paths, options), TIME_LIMIT_MS),
     timed(() => api.listCards({}), TIME_LIMIT_MS, { cards: [] })
   ])
-  if (!identity || options.isCurrent && !options.isCurrent()) return { identity, matches: [] }
+  if (!identity || options.isCurrent && !options.isCurrent()) return { identity, matches: [], candidates: [] }
   // 纪念的猫不参与熟面孔匹配：街上拍到长得像的猫，不会被记成它的「再遇见」
   const cards = (listed.cards || []).filter((card) => card && card._id && !card.memorial)
   const entries = cachedReferences()
@@ -308,7 +347,7 @@ async function findCatMatches(paths, options = {}) {
     }
   }
   const initial = rankMatches(identity, cards, legacy)
-  if (initial.some((match) => match.exact)) return { identity, matches: initial }
+  if (initial.some((match) => match.exact)) return { identity, matches: pickMatches(initial), candidates: initial }
 
   // 每次只补算一批旧卡，已完成的结果缓存在当前用户设备。
   for (const candidate of pending.slice(0, REFERENCE_BATCH)) {
@@ -328,7 +367,8 @@ async function findCatMatches(paths, options = {}) {
       // 当前会话仍可照常比对。
     }
   }
-  return { identity, matches: rankMatches(identity, cards, legacy) }
+  const candidates = rankMatches(identity, cards, legacy)
+  return { identity, matches: pickMatches(candidates), candidates }
 }
 
-module.exports = { findCatMatches, rankMatches }
+module.exports = { findCatMatches, rankMatches, pickMatches, distanceKm }

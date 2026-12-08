@@ -7,6 +7,7 @@ const { normalizePhotoIdentity, appendIdentity } = require('./photo-identity')
 const security = require('./security')
 const { catSnapshot, pickStoryFriend, encounter, metFriend, publicRelation, pickOutcome } = require('./cat-friends')
 const { createHash } = require('crypto')
+const analytics = require('./analytics')
 
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV })
 const db = cloud.database()
@@ -298,6 +299,17 @@ function mattingDailyLimit() {
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 60
 }
 
+/** rembg 扛不住时换哪家：MATTING_OVERFLOW_PROVIDER=baidu|tencent|none；默认配了百度密钥就用百度 */
+const OVERFLOW_CODES = ['BUSY', 'TIMEOUT', 'REMBG_ERROR', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EHOSTUNREACH', 'MATTING_ERROR']
+function mattingOverflowProvider() {
+  const config = require('./recognize-config').getRecognizeConfig()
+  const raw = String(process.env.MATTING_OVERFLOW_PROVIDER || config.local.MATTING_OVERFLOW_PROVIDER || '').trim().toLowerCase()
+  if (raw === 'none') return ''
+  if (raw === 'baidu' || raw === 'tencent') return raw
+  const b = config.baidu
+  return (b.mattingApiKey && b.mattingSecretKey) || (b.apiKey && b.secretKey) ? 'baidu' : ''
+}
+
 /**
  * 计一次当天用量，超过上限返回 false。
  * 数据库出问题时放行（不能因为计数失败挡住正常用户）。
@@ -351,12 +363,22 @@ async function runMatting(event = {}, openid = '') {
     console.log('[api.matting timing] downloadFile:', `${Date.now() - dlStart}ms`)
   }
 
-  const result = await matting({
+  let result = await matting({
     imageBase64,
     imageUrl,
     provider: event.provider || '',
     stage
   })
+  // 自建 rembg 忙 / 超时 / 连不上：粗抠改走兜底厂商，用户照样拿到贴纸（精修失败无所谓，用户已经有图了）
+  const overflow = mattingOverflowProvider()
+  if (stage !== 'refine' && overflow && result && !result.ok && result.provider === 'rembg' &&
+      OVERFLOW_CODES.indexOf(result.code) >= 0) {
+    console.warn('[api.matting] rembg', result.code, '→ overflow', overflow)
+    const fallback = await matting({ imageBase64, imageUrl, provider: overflow })
+    if (fallback && fallback.ok) {
+      result = { ...fallback, overflowFrom: 'rembg', timing: [...(result.timing || []), ...(fallback.timing || [])] }
+    }
+  }
   if (!result || !result.ok || !result.imageBase64) {
     console.log('[api.matting timing] total:', `${Date.now() - started}ms`, {
       ok: result && result.ok,
@@ -419,6 +441,8 @@ async function embedCatPhoto(openid, imageBase64) {
       },
       timeoutMs: 3200
     })
+    // 503 + busy 是服务在排队，不是没开识猫：这次跳过，下次照常再试
+    if (result.statusCode === 503 && result.json && result.json.busy) return { code: 'UNAVAILABLE' }
     if (result.statusCode === 404 || result.statusCode === 503) return { code: 'DISABLED' }
     const identity = normalizePhotoIdentity(result.json)
     return { embedding: identity ? identity.embedding : '' }
@@ -2158,6 +2182,160 @@ async function listVisitLogs(openid, { direction } = {}) {
   return { logs }
 }
 
+// ========== 「还有 N 个人也认识它」 ==========
+/**
+ * 附近（约 1 千米内）别人的猫卡里，照片特征和这只猫很像的有几位主人。
+ * 只返回人数，不返回是谁、哪张卡；两边都要有地点和特征才比。
+ * 跨用户没有人工确认，门槛比自己图鉴里查重（0.74~0.86）更高。
+ */
+const ACQ_THRESHOLD = 0.84
+const ACQ_RADIUS_DEG = 0.01
+const ACQ_SCAN = 300
+
+function embeddingsOf(card) {
+  return (Array.isArray(card.photoIdentities) ? card.photoIdentities : [])
+    .map((ref) => (ref && /^[A-Za-z0-9+/]{512}$/.test(ref.embedding || '') ? new Int8Array(Buffer.from(ref.embedding, 'base64')) : null))
+    .filter((v) => v && v.length === 384)
+}
+
+function cosineInt8(a, b) {
+  let dot = 0, n1 = 0, n2 = 0
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i]
+    n1 += a[i] * a[i]
+    n2 += b[i] * b[i]
+  }
+  return n1 && n2 ? dot / Math.sqrt(n1 * n2) : 0
+}
+
+async function countAcquaintances(openid, { cardId } = {}) {
+  const { card } = await getCard(openid, cardId)
+  if (!card || !cardBelongsTo(card, openid)) return { count: 0, reason: 'NOT_FOUND' }
+  const geo = normalizeGeo(card.geo)
+  const mine = embeddingsOf(card)
+  if (card.memorial || !geo || !mine.length) return { count: 0, reason: !geo ? 'NO_GEO' : 'NO_FEATURE' }
+  const dLng = ACQ_RADIUS_DEG / Math.max(0.2, Math.cos(geo.lat * Math.PI / 180))
+  const { data = [] } = await db.collection('cards').where({
+    'geo.lat': _.gte(geo.lat - ACQ_RADIUS_DEG).and(_.lte(geo.lat + ACQ_RADIUS_DEG)),
+    'geo.lng': _.gte(geo.lng - dLng).and(_.lte(geo.lng + dLng)),
+    _openid: _.neq(openid),
+    memorial: _.neq(true),
+    mediaRisky: _.neq(true)
+  }).field({ _openid: true, ownerOpenId: true, photoIdentities: true }).limit(ACQ_SCAN).get()
+  const owners = new Set()
+  for (const other of data) {
+    const owner = other.ownerOpenId || other._openid
+    if (!owner || owner === openid || owners.has(owner)) continue
+    const theirs = embeddingsOf(other)
+    if (theirs.some((b) => mine.some((a) => cosineInt8(a, b) >= ACQ_THRESHOLD))) owners.add(owner)
+  }
+  return { count: owners.size }
+}
+
+// ========== 订阅提醒：猫回家 / 有猫来串门 ==========
+const subscribeConfig = require('./subscribe-config')
+const REMINDER_TTL_MS = 30 * 24 * HOUR_MS
+const REMINDER_PER_KIND = 5
+
+/** 用户点了「提醒我」并同意了：每同意一次，存一条待发提醒（一次性订阅只能发一条） */
+async function subscribeReminder(openid, { kinds } = {}) {
+  const list = (Array.isArray(kinds) ? kinds : []).filter((k) => subscribeConfig.KINDS[k] && subscribeConfig.KINDS[k].templateId())
+  const now = Date.now()
+  let saved = 0
+  for (const kind of [...new Set(list)]) {
+    const { total } = await db.collection('reminders').where({ _openid: openid, kind, status: 'pending' }).count()
+    if (total >= REMINDER_PER_KIND) continue
+    await db.collection('reminders').add({ data: { _openid: openid, kind, status: 'pending', createdAt: now } })
+    saved++
+  }
+  return { ok: true, saved }
+}
+
+async function sendReminder(reminder, payload, eventKey) {
+  const kind = subscribeConfig.KINDS[reminder.kind]
+  const templateId = kind && kind.templateId()
+  const ref = db.collection('reminders').doc(reminder._id)
+  if (!templateId) return
+  try {
+    await cloud.openapi.subscribeMessage.send({
+      touser: reminder._openid,
+      templateId,
+      page: kind.page,
+      data: kind.fields(payload),
+      miniprogramState: subscribeConfig.miniprogramState()
+    })
+    await ref.update({ data: { status: 'sent', sentAt: Date.now(), eventKey } })
+  } catch (e) {
+    const code = e && (e.errCode || e.errcode)
+    console.warn('[reminder] send fail', reminder.kind, code, e && (e.errMsg || e.message))
+    // 43101：用户没授权或这次授权已用掉；47003：模板字段不对——都不再重试
+    await ref.update({ data: { status: 'failed', failedAt: Date.now(), errCode: code || 0 } })
+  }
+}
+
+/** 同一件事只提醒一次（用户可能连着同意了好几次） */
+async function alreadySent(openid, kind, eventKey) {
+  const { total } = await db.collection('reminders').where({ _openid: openid, kind, status: 'sent', eventKey }).count()
+  return total > 0
+}
+
+async function checkCatHome(reminder, now) {
+  let user = await ensureUser(reminder._openid)
+  // 没人打开小程序，猫的行程不会自己往下走：这里替用户补走一下
+  if (isAway(user.outing) && needsOutingTick(user, now)) user = await advanceOuting(reminder._openid, user, now)
+  const report = user.outing && user.outing.unreadReport
+  if (isAway(user.outing) || !report || !(report.createdAt >= reminder.createdAt)) return
+  const eventKey = 'home_' + report.createdAt
+  if (await alreadySent(reminder._openid, 'cat_home', eventKey)) return
+  const name = String(report.distanceLine || '').split('去了一趟')[0] || '你的猫'
+  await sendReminder(reminder, {
+    catName: name,
+    line: report.outcome === 'friend' ? '它回来了，还带回了朋友的消息' : '它回来了，带回一张明信片',
+    at: report.createdAt
+  }, eventKey)
+}
+
+async function checkVisitor(reminder, now) {
+  const { data = [] } = await db.collection('visits')
+    .where({ hostOpenId: reminder._openid, status: 'active', arriveAt: _.gte(reminder.createdAt), leaveAt: _.gt(now) })
+    .orderBy('arriveAt', 'desc').limit(1).get()
+  const visit = data[0]
+  if (!visit) return
+  const eventKey = 'visit_' + visit._id
+  if (await alreadySent(reminder._openid, 'visitor', eventKey)) return
+  await sendReminder(reminder, {
+    catName: visit.name || visit.breed || '一只小猫',
+    line: '有猫来你的小屋串门了，去摸摸它',
+    at: visit.arriveAt
+  }, eventKey)
+}
+
+/** 定时触发（config.json 里的 reminderTick）：每 10 分钟看一遍谁的提醒该发了 */
+async function reminderTick() {
+  const started = Date.now()
+  const now = started
+  await db.collection('reminders').where({ status: 'pending', createdAt: _.lt(now - REMINDER_TTL_MS) })
+    .update({ data: { status: 'expired' } }).catch(() => {})
+  const { data = [] } = await db.collection('reminders').where({ status: 'pending' }).orderBy('createdAt', 'asc').limit(200).get()
+  // 同一个人同一种提醒只看最早那条：发出去一条就够了，剩下的留给下一次
+  const seen = new Set()
+  let checked = 0
+  for (const reminder of data) {
+    const key = reminder._openid + '|' + reminder.kind
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (Date.now() - started > 45000) break
+    try {
+      if (reminder.kind === 'cat_home') await checkCatHome(reminder, now)
+      else if (reminder.kind === 'visitor') await checkVisitor(reminder, now)
+      checked++
+    } catch (e) {
+      console.warn('[reminder] check fail', reminder.kind, e && (e.message || e.errMsg))
+    }
+  }
+  return { ok: true, checked }
+}
+
 /** 图片违规：相遇、串门时存给别人看的快照也要一起清掉 */
 async function clearRiskySnapshots(cardId) {
   const wipe = (name, where, data) => db.collection(name).where(where).update({ data })
@@ -2197,7 +2375,8 @@ async function onMediaCheckResult(evt) {
 /** 用到的所有集合：新环境里缺哪个，第一次报「集合不存在」时一次性建好 */
 const ALL_COLLECTIONS = [
   'users', 'cards', 'memories', 'visits', 'visitLogs', 'outingLogs', 'released_cats',
-  'visit_invites', 'card_shares', 'usage_daily', 'breed_reviews', 'duels', 'cat_friends', 'reports'
+  'visit_invites', 'card_shares', 'usage_daily', 'breed_reviews', 'duels', 'cat_friends', 'reports',
+  'events', 'reminders'
 ]
 
 function isMissingCollection(e) {
@@ -2212,6 +2391,16 @@ async function ensureCollections() {
 exports.main = async (event) => {
   const mediaEvt = security.parseMediaCheckEvent(event)
   if (mediaEvt) return onMediaCheckResult(mediaEvt)
+  // 定时触发器没有 openid
+  if (event && event.Type === 'Timer') {
+    try {
+      return await reminderTick()
+    } catch (e) {
+      if (isMissingCollection(e)) await ensureCollections()
+      console.error('reminderTick', e)
+      return { error: e.message || 'tick error' }
+    }
+  }
   const wxContext = cloud.getWXContext()
   const openid = wxContext.OPENID
   const action = event.action
@@ -2309,6 +2498,15 @@ async function runAction(action, event, openid) {
         return await debugReturnHome(openid)
       case 'listVisitLogs':
         return await listVisitLogs(openid, event)
+      case 'countAcquaintances':
+        return await countAcquaintances(openid, event)
+      case 'subscribeReminder':
+        return await subscribeReminder(openid, event)
+      case 'track':
+        return await analytics.track(db, openid, event)
+      case 'funnelStats':
+        if (getAdminOpenIds().indexOf(openid) < 0) return { error: '只有管理员能看', code: 'FORBIDDEN' }
+        return await analytics.funnelStats(db, event)
       default:
         return { error: `unknown action: ${action}`, code: 'BAD_ACTION' }
     }

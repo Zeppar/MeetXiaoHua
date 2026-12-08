@@ -114,6 +114,7 @@ module.exports = { km: km, clean: clean };
             <text class="seal seal-sky">出门中</text>
           </view>
           <text class="away-sub">{{outHint}}</text>
+          <view wx:if="{{canRemind && !remindAsked}}" class="away-remind" hover-class="tap-press" catchtap="onRemindMe">它回来时提醒我 ›</view>
         </view>
         <view wx:if="{{outingTest}}" class="away-test" hover-class="tap-press" catchtap="onDebugReturn">立刻回来</view>
       </view>

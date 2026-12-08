@@ -39,7 +39,7 @@
     </view>
   </view>
 
-  <view class="list friends-entry">
+  <view wx:if="{{socialUnlocked}}" class="list friends-entry">
     <view class="list-row" hover-class="list-row-press" bindtap="onCatFriends">
       <view class="list-ico ico-sky"><image src="/assets/art/room-paw.svg" /></view>
       <text class="list-title">猫友</text>

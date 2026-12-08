@@ -58,6 +58,8 @@
         <view class="tiny met-row">第一次见面：{{metDate}} · 点这里修改</view>
       </picker>
       <view wx:if="{{territory}}" class="tiny faces-territory">它的地盘：{{territory}}</view>
+      <!-- 附近还有别人也遇见过它：只给人数，不显示是谁 -->
+      <view wx:if="{{acquaintances > 0 && !memorial}}" class="tiny faces-territory acq-line">还有 {{acquaintances}} 个人也认识它</view>
 
       <!-- 还没有地点：用户自己补，不替他猜 -->
       <view wx:if="{{needPlace}}" class="place-card">
@@ -115,7 +117,8 @@
         <text class="list-sub">{{card.memoryCount || 0}} 条记忆</text>
         <view class="list-arrow"></view>
       </view>
-      <view class="list-row" hover-class="list-row-press" bindtap="onOutingHistory">
+      <!-- 新手期少露几个入口：出门要等小屋解锁，猫友要等有 3 只猫 -->
+      <view wx:if="{{roomUnlocked}}" class="list-row" hover-class="list-row-press" bindtap="onOutingHistory">
         <view class="list-ico ico-sky">
           <image src="/assets/icons/paw.svg" />
         </view>
@@ -123,7 +126,7 @@
         <text class="list-sub">{{outingEntry}}</text>
         <view class="list-arrow"></view>
       </view>
-      <view class="list-row" hover-class="list-row-press" bindtap="onCatFriends">
+      <view wx:if="{{socialUnlocked}}" class="list-row" hover-class="list-row-press" bindtap="onCatFriends">
         <view class="list-ico ico-sky"><image src="/assets/art/room-paw.svg" /></view>
         <text class="list-title">猫友</text>
         <text class="list-sub">这只猫认识的朋友</text>

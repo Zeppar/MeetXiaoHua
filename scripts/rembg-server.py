@@ -205,6 +205,28 @@ _session_lock = threading.Lock()
 # ONNX 本身多线程吃满 CPU，并发推理只会互相拖慢 → 串行
 _infer_lock = threading.Lock()
 
+# 排队上限：推理是串行的，排太长的请求等到云函数超时也白算，不如直接回 503 让云函数换兜底。
+# 后台精修（prio=low）只能占一半名额，高峰时先保证「拍完能出贴纸」。
+MAX_PENDING = max(1, int(os.environ.get("REMBG_MAX_PENDING", "6")))
+_pending = 0
+_pending_lock = threading.Lock()
+
+
+def try_admit(low_priority=False):
+    global _pending
+    cap = max(1, MAX_PENDING // 2) if low_priority else MAX_PENDING
+    with _pending_lock:
+        if _pending >= cap:
+            return False
+        _pending += 1
+        return True
+
+
+def release_slot():
+    global _pending
+    with _pending_lock:
+        _pending = max(0, _pending - 1)
+
 
 def safe_err(exc):
     """ORT/DirectML 异常信息常含本地编码字节，避免 str(e)/JSON 再炸一次。"""
@@ -585,6 +607,8 @@ class Handler(BaseHTTPRequestHandler):
                     "availableProviders": list(AVAILABLE_PROVIDERS),
                     # 未配 CAT_REID_MODEL 时 /api/embed 会 503；告诉客户端别请求、别为 embed 导出 JPEG
                     "embed": bool(REID_MODEL),
+                    "pending": _pending,
+                    "maxPending": MAX_PENDING,
                 },
             )
             return
@@ -618,9 +642,28 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized(qs):
             self.send_json(401, {"ok": False, "message": "bad token"})
             return
-        if u.path == "/api/embed":
-            self.do_embed()
+        low = (qs.get("prio") or [""])[0] == "low"
+        if not try_admit(low_priority=low):
+            self.send_busy()
             return
+        try:
+            if u.path == "/api/embed":
+                self.do_embed()
+            else:
+                self.do_remove(qs)
+        finally:
+            release_slot()
+
+    def send_busy(self):
+        data = json.dumps({"ok": False, "busy": True, "message": "rembg busy"}).encode("utf-8")
+        self.send_response(503)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Retry-After", "5")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_remove(self, qs):
         asked = (qs.get("model") or [DEFAULT_MODEL])[0]
         model = resolve_model(asked)
         if not model:

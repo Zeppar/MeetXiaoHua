@@ -176,6 +176,14 @@
 
 /* —— 出门中 —— */
 /* 测试模式按钮：便签黄，和正式按钮区分开 */
+.away-remind {
+  display: inline-block;
+  margin-top: 8rpx;
+  font-size: var(--font-sm);
+  font-weight: 700;
+  color: var(--color-primary-ink);
+}
+
 .away-test {
   flex-shrink: 0;
   padding: 12rpx 18rpx;

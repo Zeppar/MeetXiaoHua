@@ -3,6 +3,7 @@
  * 只读展示别人的一只猫（贴纸、名字、遇见次数），不显示地点、备注和任何账号信息。
  */
 const api = require('../../services/api')
+const { track } = require('../../utils/track')
 const { formatDateShort, cardDisplayName } = require('../../utils/format')
 const { companionText } = require('../../utils/memorial')
 
@@ -37,6 +38,7 @@ Page({
   onLoad(query) {
     this.shareId = shareIdOf(query)
     const singlePage = isTimelineSinglePage()
+    track('share_view', { timeline: singlePage })
     this.setData({
       singlePage,
       // 朋友圈里拉不到数据时，至少用链接里带的名字撑住页面
@@ -97,15 +99,17 @@ Page({
 
   onShareAppMessage() {
     const share = this.data.share
+    track('share', { kind: 'reshare', from: 'share_card' })
     return {
       title: this._title(),
-      path: `/pages/share-card/share-card?s=${encodeURIComponent(this.shareId || '')}`,
+      path: `/pages/share-card/share-card?s=${encodeURIComponent(this.shareId || '')}&ch=share_card`,
       imageUrl: (share && share.image) || undefined
     }
   },
 
   /** 朋友圈：只能分享当前页，query 里顺带名字，单页模式拉不到数据时兜底 */
   onShareTimeline() {
+    track('share', { kind: 'timeline', from: 'share_card' })
     const share = this.data.share
     const name = this.data.displayName || this.data.fallbackName || ''
     return {

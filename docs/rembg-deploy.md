@@ -151,11 +151,18 @@ MATTING_PROVIDER: 'local'
 - 云函数超时已配 60s；rembg CPU 推理大图可能较慢，客户端已压缩到约 720px 边长。
 - 公网裸奔建议前面加 Nginx + 简单 Token / IP 白名单，避免被人刷算力。
 - 若云函数报网络错误：检查安全组、是否 HTTPS 反代、是否误填内网 IP。
+- **排队上限**：推理是串行的，`REMBG_MAX_PENDING`（默认 6）个请求在排队时，新请求直接回 503（busy），
+  云函数会把粗抠转给兜底厂商（`MATTING_OVERFLOW_PROVIDER`，默认百度）；后台精修只能占一半名额。
+  GPU 机器可以调大，CPU 机器建议 3~4。`/health` 里的 `pending` 能看到当前排队数。
+- **推广前压测**：`python scripts/matting-loadtest.py --url http://服务器:7000 --token 你的TOKEN --image 猫.jpg --users 10 --requests 60`，
+  逐步加大 `--users` 找到 p95 飙升的点，就是这台机器的容量。
 
 ## 猫咪照片特征（可选）
 
 本地查重使用照片摘要、感知哈希和颜色特征。需要对不同构图和角度的猫照做候选搜索时，可以为常驻服务启用 DINOv2 Small 图像特征。
 
 1. 在运行 `scripts/rembg-server.py` 的环境中设置 `CAT_REID_MODEL`，指向本地 DINOv2 Small ONNX 文件。模型需接受 `float32[1,3,224,224]` 图像，并输出 384 维图像特征或包含 CLS 的序列特征。
-2. 重启常驻服务，在 `api` 云函数中设置 `CAT_REID_ENABLED=1`。`/api/embed` 使用与抠图接口相同的 `REMBG_TOKEN`。
+2. 重启常驻服务。`api` 云函数默认已开启（`CAT_REID_ENABLED` 不填即开，填 `0` 关闭）；服务没配模型时会回 503，小程序自动退回哈希查重。`/api/embed` 使用与抠图接口相同的 `REMBG_TOKEN`。
 3. 图像特征用于排序疑似同一只猫的候选。新卡和确认后的记忆照片会保存参考特征，旧卡会在比对时分批补算并缓存在当前设备。
+4. **校准阈值**：准备 30~50 只猫、每只 3~5 张照片，跑 `python scripts/reid-eval.py 照片目录 --url http://127.0.0.1:7001`，
+   按它给的建议改 `miniprogram/constants/reid.js`。小程序会按「离它上次出现的地方多远」调门槛：近处放宽、远处收紧。

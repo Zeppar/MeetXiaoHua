@@ -4,6 +4,7 @@ const { COPY } = require('../../constants/outing')
 const { formatDateTime } = require('../../utils/format')
 const pageLoad = require('../../utils/page-load')
 const nav = require('../../utils/navigate')
+const onboarding = require('../../utils/onboarding')
 const { isDevBuild, isOutingTest, setOutingTest } = require('../../utils/env')
 const { formatOutingPostcard } = require('../../utils/outing-postcard')
 
@@ -47,6 +48,9 @@ Page({
   },
 
   onShow() {
+    if (this.data.socialUnlocked !== onboarding.isSocialUnlocked()) {
+      this.setData({ socialUnlocked: onboarding.isSocialUnlocked() })
+    }
     this.load()
   },
 

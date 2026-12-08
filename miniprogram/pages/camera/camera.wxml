@@ -125,10 +125,12 @@
         <image class="fail-illus" src="/assets/art/cat-sit.svg" mode="aspectFit" />
         <view class="fail-title">这次没贴成</view>
         <view class="fail-text">{{failMessage}}</view>
-        <button class="btn-primary btn-block" bindtap="{{failCode === 'NETWORK' ? 'onRetryRecognize' : 'onRetake'}}">
-          {{failCode === 'NETWORK' ? retryText : retakeAgainText}}
+        <button class="btn-primary btn-block" bindtap="{{failCode === 'NETWORK' || failCode === 'BUSY' || failCode === 'TIMEOUT' || failCode === 'REMBG_UNREACHABLE' ? 'onRetryRecognize' : 'onRetake'}}">
+          {{failCode === 'NETWORK' || failCode === 'BUSY' || failCode === 'TIMEOUT' || failCode === 'REMBG_UNREACHABLE' ? retryText : retakeAgainText}}
         </button>
-        <button wx:if="{{failCode === 'NETWORK' || failCode === 'NO_CAT' || failCode === 'HEAD_ONLY' || failCode === 'TOO_FAR' || failCode === 'TIMEOUT' || failCode === 'MATTING_FAILED' || failCode === 'REMBG_UNREACHABLE'}}" class="btn-ghost btn-block mt-2" bindtap="onBackHome">{{backHomeText}}</button>
+        <!-- 服务忙：这次相遇先用原图存下 -->
+        <button wx:if="{{failCode === 'BUSY' || failCode === 'TIMEOUT' || failCode === 'REMBG_UNREACHABLE'}}" class="btn-secondary btn-block mt-2" bindtap="onUseOriginal">先用原图存下</button>
+        <button wx:if="{{failCode === 'NETWORK' || failCode === 'NO_CAT' || failCode === 'HEAD_ONLY' || failCode === 'TOO_FAR' || failCode === 'TIMEOUT' || failCode === 'MATTING_FAILED' || failCode === 'REMBG_UNREACHABLE' || failCode === 'BUSY'}}" class="btn-ghost btn-block mt-2" bindtap="onBackHome">{{backHomeText}}</button>
       </view>
     </view>
   </block>

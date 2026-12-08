@@ -955,6 +955,28 @@ function embedLocally(imageBase64) {
   })
 }
 
+/** 订阅提醒：只在云端有意义（推送靠云函数定时检查），本地模式直接跳过 */
+async function subscribeReminder(kinds) {
+  if (!useCloud) return { ok: false }
+  return callCloud('subscribeReminder', { kinds })
+}
+
+/** 附近还有几个人也遇见过这只猫（只给人数）；本地模式 / 出错都当 0 */
+async function countAcquaintances(cardId) {
+  if (!useCloud || !cardId) return 0
+  try {
+    const res = await callCloud('countAcquaintances', { cardId })
+    return Number(res && res.count) || 0
+  } catch (e) {
+    return 0
+  }
+}
+
+/** 管理员：最近 N 天的漏斗 / 渠道 / 留存 */
+async function funnelStats(days = 7) {
+  return callCloud('funnelStats', { days })
+}
+
 function canEmbedCatPhoto() {
   // 开发者工具：只看本机 ReID；没开就走 phash 查重，别为云端 embed 再导出大图
   if (isDevtools()) return !localEmbedOff
@@ -1602,6 +1624,9 @@ module.exports = {
   listMemories,
   createMemory,
   canEmbedCatPhoto,
+  subscribeReminder,
+  funnelStats,
+  countAcquaintances,
   noteLocalEmbedAvailability,
   embedCatPhoto,
   deleteMemory,

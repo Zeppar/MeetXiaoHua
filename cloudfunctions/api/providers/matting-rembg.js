@@ -37,6 +37,8 @@ function getRembgEndpoint(stage = '') {
   const qs = []
   if (model) qs.push(`model=${encodeURIComponent(model)}`)
   if (stage === 'quick' && refineModelName()) qs.push('fallback=0')
+  // 精修是锦上添花：服务排队时先让给「拍完出贴纸」的请求
+  if (stage === 'refine') qs.push('prio=low')
   // scripts/rembg-server.py 支持服务端白边；官方 rembg s 会忽略此参数
   if (rembg.border) qs.push('border=1')
   if (rembg.alphaMatting) {
@@ -76,6 +78,7 @@ async function matting({ imageBase64, stage = '' } = {}) {
     }
   )
 
+  // 云函数整体 60 秒超时：粗抠给 25 秒，剩下的时间留给兜底厂商；精修在后台，可以多等一会
   const res = await request(endpoint, {
     method: 'POST',
     headers: {
@@ -84,8 +87,18 @@ async function matting({ imageBase64, stage = '' } = {}) {
       ...(getRecognizeConfig().rembg.token ? { 'X-Rembg-Token': getRecognizeConfig().rembg.token } : {})
     },
     body,
-    timeoutMs: 120000
+    timeoutMs: stage === 'refine' ? 50000 : 25000
   })
+
+  if (res.statusCode === 503 || res.statusCode === 429) {
+    return {
+      ok: false,
+      code: 'BUSY',
+      message: '抠图服务有点忙',
+      provider: 'rembg',
+      timing: [`rembg busy: ${Date.now() - started}ms`]
+    }
+  }
 
   if (res.statusCode >= 400) {
     return {
