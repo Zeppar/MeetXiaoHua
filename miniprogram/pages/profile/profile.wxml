@@ -78,6 +78,9 @@
     </button>
   </view>
 
+  <!-- 注销：放在最下面、不抢眼，但要找得到 -->
+  <view class="danger-link" hover-class="tap-press" bindtap="onDeleteAccount">删除我的全部数据</view>
+
   <view class="foot anim-rise delay-4">
     <image class="foot-cat" src="/assets/art/cat-sit.svg" mode="aspectFit" />
     <view class="hand foot-txt">下一页，留给明天遇见的猫</view>

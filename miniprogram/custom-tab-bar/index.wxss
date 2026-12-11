@@ -3,7 +3,7 @@
  * 这里把用到的几个同步定义一份（值与 app.wxss 保持一致）。
  */
 .dock-wrap {
-  --color-muted: #7a6e63;
+  --color-muted: #756a5f;
   --color-primary: #f08a4b;
   --color-primary-deep: #e8743a;
   --color-title: #2b2622;
@@ -66,7 +66,7 @@
 }
 
 .label {
-  font-size: 20rpx;
+  font-size: 22rpx;
   line-height: 1;
   color: var(--color-muted);
   letter-spacing: 1rpx;

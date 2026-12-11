@@ -48,8 +48,14 @@
 | `camera_shot` | 拍照 / 选图 | `fromAlbum` |
 | `matting_ok` / `matting_fail` | 抠图结束 | `ms` 耗时，`provider` / `code` |
 | `matting_use_original` | 服务忙时选了「先用原图存下」 | `code` |
+| `resticker_start` / `resticker_ok` / `resticker_fail` | 原图卡在猫卡详情里「补一张贴纸」 | `code`（失败时） |
 | `card_saved` | 保存一只新猫 | `nth`，`fromAlbum`，`mattingFailed`，`hasGeo` |
 | `reencounter` | 确认「是它」，再遇见 | |
+| `release_recalled` | 送去流浪后 24 小时内叫回来 | `hoursLeft` |
+| `pet_open` | 在小屋点「撸猫」进入撸猫场景 | — |
+| `pet_done` | 把「呼噜」摸满一次 | `gained`（这次涨的亲密度），`grumps`（摸到不让碰的地方几次） |
+| `card_deleted` | 在猫卡详情删除一张卡（只删自己这份） | `memorial`，`inRoom` |
+| `reid_not_same` | 熟面孔弹窗里选了「添加新猫」（对候选说了「不是它」） | `count` 被否掉的候选数 |
 | `room_unlocked` | 第二只猫，小屋解锁 | `cats` |
 | `postcard_open` | 看到出门明信片 | `auto` |
 | `share` | 分享 / 生成海报 | `kind`（card / invite / poster / postcard / timeline / reshare），`from` |
@@ -113,7 +119,7 @@ wx.cloud.callFunction({ name: 'api', data: { action: 'funnelStats', days: 7 } })
 
 ## 9. 对比度
 
-- 次要文字 `--color-muted` 从 `#9a8f84`（2.9:1）改成 `#7a6e63`（4.7:1）
+- 次要文字 `--color-muted` 从 `#9a8f84`（2.9:1）改成 `#7a6e63`，后又加深到 `#756a5f`（4.9:1）
 - 橙色主按钮的文字从白色改成暖墨色 `#2b2622`（约 6:1）
 - 最小字号 `--font-2xs` 从 20rpx 调到 22rpx
 

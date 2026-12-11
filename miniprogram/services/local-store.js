@@ -19,6 +19,17 @@ const { normalizePhotoIdentity, appendIdentity } = require('../utils/photo-ident
 const { ENCOUNTER_INTIMACY, encounterCountOf } = require('../utils/encounters')
 const { normalizeCoat, normalizeRoomStyle } = require('../utils/cat-avatar')
 
+/** 用户在拍照页说过「不是它」的那些猫卡 id（最多记 12 个）：以后认熟面孔时不再把这一对混着问 */
+function normalizeNotSame(list) {
+  if (!Array.isArray(list)) return []
+  const out = []
+  list.forEach((id) => {
+    const s = String(id || '').trim()
+    if (s && s.length <= 64 && out.indexOf(s) < 0) out.push(s)
+  })
+  return out.slice(0, 12)
+}
+
 /** 品种变了：保留颜色和用户手选的样子，但标记成旧版本，小屋下次按新品种重算卡通形象 */
 function staleCoatOnBreed(card, nextBreed) {
   if (!card || !card.coat || card.breed === nextBreed) return
@@ -27,6 +38,8 @@ function staleCoatOnBreed(card, nextBreed) {
 }
 const { validPastTime } = require('../utils/memorial')
 const STORE_KEY = 'mxh_local_db_v1'
+/** 送去流浪后的反悔期，和云函数一致 */
+const RELEASE_RECALL_MS = 24 * 3600 * 1000
 
 /** 内存缓存：同一会话避免每次进页都同步读整库 */
 let memDb = null
@@ -46,7 +59,8 @@ function emptyDb() {
     catFriends: [],
     visitLogs: [],
     released: [],
-    breedReviews: []
+    breedReviews: [],
+    deletedMemoryIds: []
   }
 }
 
@@ -65,7 +79,8 @@ function load() {
         catFriends: raw.catFriends || [],
         visitLogs: raw.visitLogs || [],
         released: raw.released || [],
-        breedReviews: raw.breedReviews || []
+        breedReviews: raw.breedReviews || [],
+        deletedMemoryIds: raw.deletedMemoryIds || []
       }
       if (restoreOutingDurations(memDb)) {
         try {
@@ -539,8 +554,16 @@ function expireVisits(db, now) {
   })
 }
 
-function enrichReleasedStatus(db, item) {
-  if (!item) return item
+function enrichReleasedStatus(db, raw) {
+  if (!raw) return raw
+  // 留着备召回的整卡和猫友只在库里用，不带到页面上
+  const item = { ...raw }
+  delete item.card
+  delete item.friends
+  delete item.localPaths
+  if (item.status === 'leaving' && item.goAt > Date.now()) {
+    return { ...item, statusLabel: '准备出发', statusTone: 'leaving', canRecall: true, recallUntil: item.goAt }
+  }
   if (item.status === 'adopted') {
     return {
       ...item,
@@ -642,8 +665,10 @@ function applyMockHostInteractions(db, now) {
 }
 
 function pickReleasedGuest(db, hostOpenId) {
+  // 还在门口等出发（24 小时内可召回）的不会去别人家
+  settleReleased(db, Date.now())
   const pool = (db.released || []).filter(
-    (r) => r && r.status !== 'adopted' && r.status !== 'visiting'
+    (r) => r && r.status !== 'adopted' && r.status !== 'visiting' && r.status !== 'leaving'
   )
   if (!pool.length) return null
   // 优先别人放生的；没有则也可能是自己放生的猫回来串门
@@ -737,44 +762,8 @@ function maybeSpawnMockVisitor(db, openid, now) {
 }
 
 /** 放生：离开图鉴，进入流浪池，以后可能去别人家串门 */
-async function releaseCard(cardId, cloudRelease, cloudRoom) {
-  const db = load()
-  const openid = getOpenId()
-  const user = ensureUser(db, openid)
-  const idx = db.cards.findIndex((c) => c._id === cardId && c._openid === openid)
-  const card = db.cards[idx]
-  if (!cloudRelease) {
-    if (!card) throw new Error('找不到这只猫')
-    if (outingEngine.isAway(user.outing) && user.outing.cardId === cardId) {
-      const err = new Error('这只猫还在外面，回来后才能送去流浪')
-      err.code = 'CAT_AWAY'
-      throw err
-    }
-    if (card.memorial) throw new Error('纪念的猫会一直留在你的手帐里')
-  }
-
-  if (idx >= 0) db.cards.splice(idx, 1)
-  db.catFriends = db.catFriends.filter((r) => !(r._openid === openid && r.myCardId === cardId))
-  if (!Array.isArray(db.released)) db.released = []
-  if (!db.released.some((item) => item.cardId === cardId && item.releasedBy === openid)) {
-    db.released.unshift(cloudRelease || {
-      _id: uid('rel'),
-      cardId: card._id,
-      breed: card.breed || '待识别',
-      name: card.name || '',
-      cutoutPath: card.cutoutPath || '',
-      originalPath: card.originalPath || '',
-      cutoutFileId: card.cutoutFileId || '',
-      originalFileId: card.originalFileId || '',
-      coat: card.coat || null,
-      releasedBy: openid,
-      releasedAt: Date.now(),
-      visitCount: 0,
-      lastVisitAt: 0,
-      status: 'wandering'
-    })
-  }
-
+/** 这只猫离开图鉴（送去流浪 / 删除）后收拾小屋：同住的顶上来；云端已经算好房间时以云端为准 */
+function leaveRoom(db, openid, user, cardId, cloudRoom, viaCloud) {
   user.roomMateIds = normalizeMateIds(
     (user.roomMateIds || []).filter((id) => id !== cardId),
     user.displayCardId === cardId ? '' : user.displayCardId
@@ -795,25 +784,170 @@ async function releaseCard(cardId, cloudRelease, cloudRoom) {
       user.displayCardId
     )
   }
-  if (cloudRelease && user.outing.cardId === cardId) {
+  if (viaCloud && user.outing.cardId === cardId) {
     user.outing.status = 'idle'
     resetHomeOuting(user, user.displayCardId)
   }
+}
+
+/**
+ * 删除猫卡：只删自己这一份，不进流浪池。它的记忆、出门记录、猫友一起删。
+ * viaCloud：云端已经删成功，这里只是把本机镜像清掉（不再做「在外面不能删」的检查）。
+ * 返回被删掉的卡和记忆，方便上层清本机图片文件。
+ */
+async function deleteCard(cardId, { viaCloud = false, cloudRoom = null } = {}) {
+  const db = load()
+  const openid = getOpenId()
+  const user = ensureUser(db, openid)
+  const idx = db.cards.findIndex((c) => c._id === cardId && c._openid === openid)
+  const card = idx >= 0 ? db.cards[idx] : null
+  if (!viaCloud) {
+    if (!card) throw new Error('找不到这只猫')
+    if (outingEngine.isAway(user.outing) && user.outing.cardId === cardId) {
+      const err = new Error('这只猫还在外面，回来后才能删除')
+      err.code = 'CAT_AWAY'
+      throw err
+    }
+  }
+  if (idx >= 0) db.cards.splice(idx, 1)
+  const mine = (row) => row && row._openid === openid
+  const memories = (db.memories || []).filter((m) => mine(m) && m.cardId === cardId)
+  db.memories = (db.memories || []).filter((m) => !(mine(m) && m.cardId === cardId))
+  if (Array.isArray(db.outingLogs)) db.outingLogs = db.outingLogs.filter((l) => !(mine(l) && l.cardId === cardId))
+  db.catFriends = (db.catFriends || []).filter((r) => !(mine(r) && r.myCardId === cardId))
+  leaveRoom(db, openid, user, cardId, cloudRoom, viaCloud)
+  recomputeStats(db, openid)
+  save(db)
+  return { ok: true, user, card, memories }
+}
+
+async function releaseCard(cardId, cloudRelease, cloudRoom) {
+  const db = load()
+  const openid = getOpenId()
+  const user = ensureUser(db, openid)
+  const idx = db.cards.findIndex((c) => c._id === cardId && c._openid === openid)
+  const card = db.cards[idx]
+  if (!cloudRelease) {
+    if (!card) throw new Error('找不到这只猫')
+    if (outingEngine.isAway(user.outing) && user.outing.cardId === cardId) {
+      const err = new Error('这只猫还在外面，回来后才能送去流浪')
+      err.code = 'CAT_AWAY'
+      throw err
+    }
+    if (card.memorial) throw new Error('纪念的猫会一直留在你的手帐里')
+  }
+
+  if (idx >= 0) db.cards.splice(idx, 1)
+  // 猫友先收起来：24 小时内叫回来时原样放回去
+  const friends = db.catFriends.filter((r) => r._openid === openid && r.myCardId === cardId)
+  db.catFriends = db.catFriends.filter((r) => !(r._openid === openid && r.myCardId === cardId))
+  if (!Array.isArray(db.released)) db.released = []
+  if (!db.released.some((item) => item.cardId === cardId && item.releasedBy === openid)) {
+    // 本机存的图片路径一起记着：叫回来时接着用本机那张，不用重新下载
+    const localPaths = card ? { cutoutPath: card.cutoutPath || '', originalPath: card.originalPath || '' } : null
+    db.released.unshift(cloudRelease ? { ...cloudRelease, friends, localPaths } : {
+      _id: uid('rel'),
+      cardId: card._id,
+      breed: card.breed || '待识别',
+      name: card.name || '',
+      cutoutPath: card.cutoutPath || '',
+      originalPath: card.originalPath || '',
+      cutoutFileId: card.cutoutFileId || '',
+      originalFileId: card.originalFileId || '',
+      coat: card.coat || null,
+      releasedBy: openid,
+      releasedAt: Date.now(),
+      visitCount: 0,
+      lastVisitAt: 0,
+      // 先在门口等 24 小时，这期间可以叫回来；整张卡留一份备召回
+      status: 'leaving',
+      goAt: Date.now() + RELEASE_RECALL_MS,
+      card: { ...card },
+      friends
+    })
+  }
+
+  leaveRoom(db, openid, user, cardId, cloudRoom, !!cloudRelease)
 
   // 记忆保留在库里，图鉴不再展示这只猫
   recomputeStats(db, openid)
   save(db)
   return {
     ok: true,
-    toast: '它自由了。以后也许会去别人家串门。',
+    toast: '它在门口准备出发，24 小时内还能叫回来。',
     user
   }
+}
+
+/** 反悔期满：真正去流浪，留着备召回的整卡和猫友不再保留 */
+function settleReleased(db, now) {
+  let changed = false
+  ;(db.released || []).forEach((r) => {
+    if (!r || r.status !== 'leaving' || r.goAt > now) return
+    r.status = 'wandering'
+    delete r.card
+    delete r.friends
+    delete r.localPaths
+    changed = true
+  })
+  return changed
+}
+
+/**
+ * 把准备去流浪的卡叫回来。
+ * viaCloud：云端已经把卡放回去了，这里只把本机的「流浪记录」拿掉、猫友放回去；
+ * 否则是只在本机的卡，从留着的整卡恢复。
+ */
+async function recallReleased(key, { viaCloud = false } = {}) {
+  const db = load()
+  const openid = getOpenId()
+  const user = ensureUser(db, openid)
+  // 云端确认过的按记录 id 找就行；只在本机的要是自己送走的
+  const idx = (db.released || []).findIndex((r) => r && (r._id === key || r.cardId === key) &&
+    (viaCloud || r.releasedBy === openid))
+  if (idx < 0) {
+    if (viaCloud) return { ok: true, user, paths: null }
+    throw new Error('找不到这张卡片')
+  }
+  const entry = db.released[idx]
+  if (!viaCloud) {
+    if (entry.status !== 'leaving' || !(entry.goAt > Date.now()) || !entry.card) {
+      const err = new Error('它已经出发了，叫不回来了')
+      err.code = 'TOO_LATE'
+      throw err
+    }
+    if (!db.cards.some((c) => c._id === entry.cardId)) db.cards.unshift({ ...entry.card, _openid: openid })
+  }
+  ;(entry.friends || []).forEach((f) => {
+    if (f && !db.catFriends.some((r) => r._id === f._id)) db.catFriends.push(f)
+  })
+  db.released.splice(idx, 1)
+  recomputeStats(db, openid)
+  save(db)
+  return { ok: true, user, card: db.cards.find((c) => c._id === entry.cardId) || null, paths: entry.localPaths || null }
+}
+
+/** 删除全部数据：本机这份整个清空（内存里的也清），之后像新用户一样重新开始 */
+function resetAll() {
+  memDb = null
+  try {
+    wx.removeStorageSync(STORE_KEY)
+  } catch (e) {
+    /* ignore */
+  }
+}
+
+/** 本机的流浪记录：id、卡 id、时间。rel_ 开头的是只在本机送走的 */
+function releasedEntries() {
+  const db = load()
+  return (db.released || []).filter(Boolean).map((r) => ({ _id: r._id, cardId: r.cardId, releasedAt: r.releasedAt || 0 }))
 }
 
 async function listMyReleased() {
   const db = load()
   const openid = getOpenId()
   expireVisits(db, Date.now())
+  settleReleased(db, Date.now())
   const list = (db.released || [])
     .filter((r) => r && r.releasedBy === openid)
     .sort((a, b) => (b.releasedAt || 0) - (a.releasedAt || 0))
@@ -1193,6 +1327,7 @@ async function careCat({ action, cardId, useCloudOuting }) {
     care,
     careBars: careEngine.toBars(care),
     toast: intimacyGained > 0 ? `${toast} · 亲密度+${intimacyGained}` : toast,
+    intimacyGained,
     cardId: (card && card._id) || targetId || '',
     intimacy: intimacyView,
     intimacyPatch,
@@ -1205,6 +1340,7 @@ async function saveRoomFurniture({ furniture }) {
   const openid = getOpenId()
   const user = ensureUser(db, openid)
   user.roomFurniture = serializeLayout(furniture)
+  user.roomFurnitureAt = Date.now()
   save(db)
   return { furniture: user.roomFurniture }
 }
@@ -1584,6 +1720,7 @@ async function createCard(payload) {
     cutoutPath: payload.cutoutPath || '',
     originalPath: payload.originalPath || '',
     photoIdentities: appendIdentity([], normalizePhotoIdentity(payload.photoIdentity)),
+    notSameAs: normalizeNotSame(payload.notSameAs),
     coat: normalizeCoat(payload.coat),
     breed,
     recognizedBreed,
@@ -1677,6 +1814,136 @@ function releasedCardIds() {
 }
 
 /** 云端建卡成功后写入本地镜像，避免 getCard 云端读失败时「卡牌不存在」 */
+/**
+ * 待同步：云端没写成功的修改先记在卡上（只记字段名，值就是卡上当前的值），之后补传。
+ * 只收用户能改、云端也接受的字段。
+ */
+const PENDING_CARD_KEYS = [
+  'name', 'note', 'placeText', 'geo', 'intimacy', 'intimacyDay', 'intimacyGainedToday',
+  'memorial', 'metAt', 'coat', 'notSameAs', 'cutoutFileId', 'originalFileId', 'mattingFailed'
+]
+
+function pendingKeysOf(card) {
+  const keys = card && Array.isArray(card.pendingSync) ? card.pendingSync : []
+  return keys.filter((k) => PENDING_CARD_KEYS.indexOf(k) >= 0)
+}
+
+function markCardPending(cardId, keys) {
+  const db = load()
+  const card = db.cards.find((c) => c._id === cardId)
+  if (!card) return
+  const next = pendingKeysOf(card)
+  ;(keys || []).forEach((k) => {
+    if (PENDING_CARD_KEYS.indexOf(k) >= 0 && next.indexOf(k) < 0) next.push(k)
+  })
+  if (next.length === pendingKeysOf(card).length) return
+  card.pendingSync = next
+  save(db)
+}
+
+function clearCardPending(cardId, keys) {
+  const db = load()
+  const card = db.cards.find((c) => c._id === cardId)
+  if (!card || !pendingKeysOf(card).length) return
+  const next = keys ? pendingKeysOf(card).filter((k) => keys.indexOf(k) < 0) : []
+  if (next.length) card.pendingSync = next
+  else delete card.pendingSync
+  save(db)
+}
+
+/** 用户资料里还没同步上云的设置项（开关、小屋背景、显示模式） */
+const PENDING_PROFILE_KEYS = [
+  'roomStyle', 'roomBackgroundId', 'roomFurniture', 'displayCardId', 'roomMateIds',
+  'nickName', 'avatarUrl', 'privacyAgreedAt', 'fuzzyGeo'
+]
+
+/** 开关逐项记（settings.allowVisitors），免得补传时把别的手机上改过的其它开关盖掉 */
+function isProfileKey(k) {
+  return PENDING_PROFILE_KEYS.indexOf(k) >= 0 || /^settings\.\w+$/.test(String(k))
+}
+
+function markProfilePending(keys) {
+  const db = load()
+  const user = ensureUser(db, getOpenId())
+  const next = Array.isArray(user.pendingSync) ? user.pendingSync.slice() : []
+  ;(keys || []).forEach((k) => {
+    if (isProfileKey(k) && next.indexOf(k) < 0) next.push(k)
+  })
+  user.pendingSync = next
+  save(db)
+}
+
+function clearProfilePending(keys) {
+  const db = load()
+  const user = ensureUser(db, getOpenId())
+  if (!Array.isArray(user.pendingSync) || !user.pendingSync.length) return
+  user.pendingSync = keys ? user.pendingSync.filter((k) => keys.indexOf(k) < 0) : []
+  save(db)
+}
+
+/** 云端的家具摆放比本机新（在别的手机上摆过）：照着摆；本机有没传上去的改动时不动 */
+function mirrorCloudFurniture(furniture, at) {
+  const db = load()
+  const user = ensureUser(db, getOpenId())
+  if (!Array.isArray(furniture) || !furniture.length) return null
+  if ((user.pendingSync || []).indexOf('roomFurniture') >= 0) return null
+  if ((Number(at) || 0) <= (Number(user.roomFurnitureAt) || 0)) return null
+  user.roomFurniture = serializeLayout(furniture)
+  user.roomFurnitureAt = Number(at) || Date.now()
+  save(db)
+  return user.roomFurniture
+}
+
+/** 这台手机上还有哪些东西没传到云端 */
+function listPendingSync() {
+  const db = load()
+  const openid = getOpenId()
+  const user = ensureUser(db, openid)
+  const mine = db.cards.filter((c) => c && c._openid === openid && String(c._id).indexOf('debug_') !== 0)
+  const isLocalId = (id) => String(id || '').indexOf('card_') === 0
+  const cloudCardIds = {}
+  mine.forEach((c) => {
+    if (!isLocalId(c._id)) cloudCardIds[c._id] = true
+  })
+  return {
+    localCards: mine.filter((c) => isLocalId(c._id)),
+    patches: mine.filter((c) => !isLocalId(c._id) && pendingKeysOf(c).length)
+      .map((c) => ({ card: c, keys: pendingKeysOf(c) })),
+    imageless: mine.filter((c) => !isLocalId(c._id) && !c.cutoutFileId && !c.originalFileId &&
+      (c.cutoutPath || c.originalPath)),
+    memories: db.memories.filter((m) => m && m._openid === openid &&
+      String(m._id).indexOf('mem_') === 0 && cloudCardIds[m.cardId]),
+    deletedMemories: Array.isArray(db.deletedMemoryIds) ? db.deletedMemoryIds.slice() : [],
+    profile: {
+      keys: (user.pendingSync || []).filter(isProfileKey),
+      user
+    }
+  }
+}
+
+/** 本机删了、云端还没删成的记忆：记下 id，列表里不再显示，之后补删 */
+function markMemoryDeleted(memoryId) {
+  const id = String(memoryId || '')
+  if (!id || id.indexOf('mem_') === 0) return
+  const db = load()
+  const list = Array.isArray(db.deletedMemoryIds) ? db.deletedMemoryIds : []
+  if (list.indexOf(id) >= 0) return
+  db.deletedMemoryIds = [...list, id].slice(-200)
+  save(db)
+}
+
+function clearMemoryDeleted(memoryId) {
+  const db = load()
+  if (!Array.isArray(db.deletedMemoryIds) || db.deletedMemoryIds.indexOf(memoryId) < 0) return
+  db.deletedMemoryIds = db.deletedMemoryIds.filter((id) => id !== memoryId)
+  save(db)
+}
+
+function deletedMemoryIds() {
+  const db = load()
+  return Array.isArray(db.deletedMemoryIds) ? db.deletedMemoryIds : []
+}
+
 async function mirrorCloudCard(cloudCard, localPaths = {}) {
   if (!cloudCard || !cloudCard._id) return { card: null }
   const db = load()
@@ -1694,6 +1961,11 @@ async function mirrorCloudCard(cloudCard, localPaths = {}) {
     cutoutFileId: cloudCard.cutoutFileId || '',
     originalFileId: cloudCard.originalFileId || ''
   }
+  // 还没同步上云的修改：云端的旧值不能把它们盖回去
+  const before = idx >= 0 ? db.cards[idx] : null
+  pendingKeysOf(before).forEach((k) => {
+    card[k] = before[k]
+  })
   if (idx >= 0) db.cards[idx] = card
   else db.cards.unshift(card)
   recomputeStats(db, openid)
@@ -1749,6 +2021,7 @@ async function updateCard(cardId, patch) {
   if (patch.cutoutFileId !== undefined) card.cutoutFileId = patch.cutoutFileId || ''
   if (patch.originalFileId !== undefined) card.originalFileId = patch.originalFileId || ''
   if (patch.mattingFailed !== undefined) card.mattingFailed = !!patch.mattingFailed
+  if (patch.notSameAs !== undefined) card.notSameAs = normalizeNotSame(patch.notSameAs)
   if (patch.coat !== undefined) card.coat = normalizeCoat(patch.coat)
   if (patch.memorial !== undefined) {
     card.memorial = !!patch.memorial
@@ -1978,6 +2251,8 @@ async function createMemory(payload) {
     createdAt: Date.now()
   }
   if (!memory.happenedAt) memory.happenedAt = memory.createdAt
+  // 这张照片的识别特征：云端没存上时留着，补传时一起带上（传上去后随云端记录去掉）
+  if (identity) memory.photoIdentity = identity
   db.memories.push(memory)
   if (identity) card.photoIdentities = appendIdentity(card.photoIdentities, identity)
   // 真实再遇见：遇见次数 +1，小屋亲密度大涨
@@ -1998,6 +2273,7 @@ async function rekeyMemory(localId, cloudMemory) {
   const idx = db.memories.findIndex((m) => m._id === localId)
   if (idx < 0) return { memory: null }
   const cur = db.memories[idx]
+  delete cur.photoIdentity
   db.memories[idx] = {
     ...cur,
     ...cloudMemory,
@@ -2068,6 +2344,7 @@ module.exports = {
   updateProfile,
   addCardToRoom,
   removeCardFromRoom,
+  deleteCard,
   setRoomMain,
   recognize,
   listCards,
@@ -2076,6 +2353,9 @@ module.exports = {
   mirrorCloudCard,
   rekeyCard,
   releasedCardIds,
+  releasedEntries,
+  resetAll,
+  recallReleased,
   updateCard,
   requestBreedChange,
   reviewBreedChange,
@@ -2090,6 +2370,16 @@ module.exports = {
   getRoomState,
   careCat,
   saveRoomFurniture,
+  markCardPending,
+  clearCardPending,
+  pendingKeysOf,
+  markProfilePending,
+  clearProfilePending,
+  mirrorCloudFurniture,
+  listPendingSync,
+  markMemoryDeleted,
+  clearMemoryDeleted,
+  deletedMemoryIds,
   releaseCard,
   listMyReleased,
   adoptVisitor,

@@ -152,10 +152,10 @@
 }
 
 .repair-chip {
-  color: #102418;
+  color: var(--color-title);
   font-weight: 700;
-  background: linear-gradient(180deg, #5aef9a 0%, #2fd074 100%);
-  border-color: rgba(255, 255, 255, 0.55);
+  background: var(--color-note);
+  border-color: rgba(120, 95, 70, 0.18);
   max-width: 72%;
 }
 

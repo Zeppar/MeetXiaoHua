@@ -474,3 +474,9 @@
 .tile-star {
   background: var(--color-sky-soft);
 }
+
+/* 右上角已经盖了「在小屋」章：次数 / 星标让到左上角，不叠在一起 */
+.tile-count.is-left {
+  right: auto;
+  left: 12rpx;
+}

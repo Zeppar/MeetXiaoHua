@@ -1,7 +1,7 @@
 <view class="page page-sub released">
   <view class="head anim-rise">
     <view class="h2">流浪的卡片</view>
-    <view class="caption mt-1">看看它们还在流浪，还是已有新家</view>
+    <view class="caption mt-1">出发前 24 小时内可以叫回来；之后看看它们还在流浪，还是已有新家</view>
   </view>
 
   <view wx:if="{{ready && !empty}}" class="cards">
@@ -29,7 +29,8 @@
         <view class="rel-body">
           <view class="h3 ellipsis">{{item.displayName}}</view>
           <view wx:if="{{item.breed}}" class="caption ellipsis">品种 {{item.breed}}</view>
-          <view wx:if="{{item.statusTone === 'adopted' && item.adoptLabel}}" class="rel-meta ink-mint">
+          <view wx:if="{{item.recallLeft}}" class="rel-meta ink-sky">{{item.recallLeft}}</view>
+          <view wx:elif="{{item.statusTone === 'adopted' && item.adoptLabel}}" class="rel-meta ink-mint">
             {{item.adoptLabel}} 找到新家
           </view>
           <view wx:elif="{{item.visitCount > 0}}" class="rel-meta ink-sky">
@@ -45,6 +46,7 @@
       </view>
 
       <view class="hand rel-note">{{item.noteText}}</view>
+      <button wx:if="{{item.recallLeft}}" class="btn-soft btn-block rel-recall" data-id="{{item._id}}" bindtap="onRecall">叫它回来</button>
     </view>
   </view>
 

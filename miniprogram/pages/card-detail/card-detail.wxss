@@ -342,7 +342,7 @@
 }
 
 .acq-line {
-  color: var(--color-blush-ink, #b8506a);
+  color: var(--color-blush-ink);
   font-weight: 700;
 }
 
@@ -381,6 +381,11 @@
 }
 .place-actions {
   margin-top: var(--space-2);
+}
+
+/* 原图卡补贴纸：和补地点同一种卡片，换个底色 */
+.resticker-card {
+  background: var(--color-bg-deep);
 }
 
 /* 海报 */

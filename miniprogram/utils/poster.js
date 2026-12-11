@@ -9,11 +9,11 @@ const C = {
   line: 'rgba(120, 95, 70, 0.16)',
   ink: '#2b2622',
   text2: '#6b6158',
-  muted: '#7a6e63',
-  orangeInk: '#b8551f',
+  muted: '#756a5f',
+  orangeInk: '#ad4e1b',
   tape: 'rgba(240, 138, 75, 0.35)',
   tapeSky: 'rgba(141, 184, 232, 0.45)',
-  blushInk: '#b8506a',
+  blushInk: '#ad4863',
   blushSoft: '#fdebef'
 }
 

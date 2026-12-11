@@ -156,7 +156,7 @@ Page({
     const id = e.currentTarget.dataset.id
     wx.showModal({
       title: copy.modals.deleteMemory,
-      confirmColor: '#c45c26',
+      confirmColor: '#c4403c',
       success: async (res) => {
         if (!res.confirm) return
         await api.deleteMemory(id)

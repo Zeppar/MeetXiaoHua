@@ -58,7 +58,8 @@ function formatOutingPostcard(entry, options = {}) {
   return {
     story: parts.filter(Boolean).join('') || (options.inbound ? '它来小屋坐了一会儿。' : '它出去转了一圈，平安回到了小屋。'),
     catImage: options.catImage || entry.catImage || '',
-    sceneImage: index === 2 ? '/assets/art/furn-window.svg' : '/assets/art/room-bg.svg',
+    // 整幅的小场景（540×166）。别用图标 / 家具图充当背景：aspectFill 会把它裁成一团色块
+    sceneImage: index === 2 ? '/assets/art/postcard-window.svg' : '/assets/art/postcard-room.svg',
     friendImage,
     friendCaption,
     outcome: entry.outcome || (friend ? 'friend' : 'postcard'),

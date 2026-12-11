@@ -122,8 +122,8 @@
             </view>
           </view>
           <view wx:if="{{item.inRoom}}" class="seal seal-mint tile-seal">{{item.roomBadge || '在小屋'}}</view>
-          <view wx:if="{{item.memorial}}" class="tile-count tile-star">⭐</view>
-          <view wx:elif="{{item.encounterCount > 1}}" class="tile-count num">×{{item.encounterCount}}</view>
+          <view wx:if="{{item.memorial}}" class="tile-count tile-star {{item.inRoom ? 'is-left' : ''}}">⭐</view>
+          <view wx:elif="{{item.encounterCount > 1}}" class="tile-count num {{item.inRoom ? 'is-left' : ''}}">×{{item.encounterCount}}</view>
           <view class="tile-name ellipsis {{item.hasName ? '' : 'is-muted'}}">{{item.displayName}}</view>
         </view>
       </view>

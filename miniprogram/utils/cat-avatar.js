@@ -210,6 +210,9 @@ function headSvg(c, parts, pal) {
       if (iris !== INK) out.push(`<ellipse cx="${x}" cy="-1" rx="1.4" ry="2.8" fill="${INK}" stroke="none"/>`)
       out.push(`<circle cx="${x + 1.2}" cy="-2.6" r="1.2" fill="#ffffff" stroke="none"/>`)
     })
+  } else if (parts.eyes === 'grump') {
+    // 撸猫时摸到不让碰的地方：> < 眼（只在撸猫场景临时用，不会存进毛色）
+    out.push('<path d="M-16 -4 l8 4 l-8 3 M16 -4 l-8 4 l8 3" stroke-width="2.6"/>')
   } else {
     out.push('<path d="M-15 0 q4 -5 8 0 M7 0 q4 -5 8 0"/>')
   }
@@ -266,6 +269,110 @@ function avatarSvg(coat) {
   const [hx, hy, hs] = b.head
   out.push(`<g transform="translate(${hx} ${hy}) scale(${hs})">${headSvg(c, parts, pal)}</g>`)
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 140" fill="none" stroke="${INK}" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">${out.join('')}</svg>`
+}
+
+// ---------- 撸猫：俯视趴姿 ----------
+
+/** 俯视图画布（头朝上趴着，抬头看你） */
+const TOP_VIEW = { w: 200, h: 280 }
+const TOP_BODY = 'M100 88 C142 88 157 132 155 178 C153 224 131 248 100 248 C69 248 47 224 45 178 C43 132 58 88 100 88 Z'
+const TOP_TAILS = {
+  curl: 'M100 240 C100 272 152 276 160 246',
+  up: 'M100 240 C96 256 106 262 100 274',
+  wrap: 'M104 242 C150 262 176 226 160 190'
+}
+/**
+ * 能摸到的部位（画布坐标的椭圆 [cx, cy, rx, ry]）。
+ * 先命中的算数，所以爪子、尾巴排在身体前面。跟上面的画法对着改。
+ */
+const TOP_ZONES = [
+  { id: 'paws', shapes: [[56, 98, 17, 20], [144, 98, 17, 20], [50, 224, 18, 22], [150, 224, 18, 22]] },
+  { id: 'tail', shapes: [] }, // 跟着尾巴样子走，见 TOP_TAIL_ZONES
+  { id: 'head', shapes: [[100, 62, 48, 50]] },
+  { id: 'back', shapes: [[100, 150, 56, 48]] },
+  { id: 'rump', shapes: [[100, 218, 50, 32]] }
+]
+const TOP_TAIL_ZONES = {
+  curl: [[100, 262, 16, 16], [136, 264, 28, 16]],
+  up: [[100, 262, 15, 20]],
+  wrap: [[112, 252, 18, 14], [158, 226, 20, 38]]
+}
+
+/** 这只猫的可摸部位（尾巴区域按它的尾巴样子取） */
+function topZones(coat) {
+  const c = normalizeCoat(coat)
+  const tail = (c && resolveParts(c).tail) || 'curl'
+  return TOP_ZONES.map((z) => (z.id === 'tail' ? { id: 'tail', shapes: TOP_TAIL_ZONES[tail] || TOP_TAIL_ZONES.curl } : z))
+}
+
+/** 画布坐标落在哪个部位；摸空了返回 ''。zones 用 topZones(coat) 的结果 */
+function topZoneAt(x, y, zones) {
+  const list = zones || topZones(null)
+  for (let i = 0; i < list.length; i++) {
+    const z = list[i]
+    for (let j = 0; j < z.shapes.length; j++) {
+      const [cx, cy, rx, ry] = z.shapes[j]
+      const dx = (x - cx) / rx
+      const dy = (y - cy) / ry
+      if (dx * dx + dy * dy <= 1) return z.id
+    }
+  }
+  return ''
+}
+
+/** mood：idle 睁眼 / happy 眯眼 / grump 不乐意 */
+function topViewSvg(coat, mood) {
+  const c = normalizeCoat(coat)
+  if (!c) return ''
+  const parts = { ...resolveParts(c), eyes: mood === 'happy' ? 'smile' : mood === 'grump' ? 'grump' : 'open' }
+  const pal = palette(c)
+  const white = c.pattern.indexOf('+white') > 0 || c.pattern === 'tuxedo'
+  const tail = TOP_TAILS[parts.tail] || TOP_TAILS.curl
+  const out = []
+  out.push(`<path d="${tail}" stroke="${INK}" stroke-width="18"/><path d="${tail}" stroke="${pal.tail}" stroke-width="11.5"/>`)
+  // 后腿从身体两侧摊出来一点
+  ;[[50, 224, 26], [150, 224, -26]].forEach(([x, y, r]) => {
+    out.push(`<ellipse cx="${x}" cy="${y}" rx="14" ry="19" transform="rotate(${r} ${x} ${y})" fill="${pal.fur}"/>`)
+    out.push(`<ellipse cx="${x + (r > 0 ? -3 : 3)}" cy="${y + 9}" rx="8" ry="6.5" transform="rotate(${r} ${x} ${y})" fill="${pal.paw}" stroke-width="2.4"/>`)
+  })
+  out.push(`<path d="${TOP_BODY}" fill="${pal.fur}"/>`)
+  if (c.pattern === 'calico') {
+    out.push(`<ellipse cx="78" cy="146" rx="20" ry="17" fill="${pal.patch}" stroke="none"/>`)
+    out.push(`<ellipse cx="124" cy="190" rx="17" ry="22" fill="${pal.dark}" stroke="none"/>`)
+    out.push(`<ellipse cx="84" cy="222" rx="14" ry="10" fill="${pal.patch}" stroke="none"/>`)
+  }
+  if (pal.tabby) {
+    out.push(`<path d="M74 134 q26 -12 52 0 M64 162 q36 -14 72 0 M64 192 q36 -13 72 0 M76 220 q24 -9 48 0" stroke="${pal.dark}" stroke-width="5"/>`)
+  }
+  if (c.pattern === 'point') out.push(`<ellipse cx="100" cy="226" rx="24" ry="14" fill="${pal.dark}" stroke="none" opacity="0.55"/>`)
+  // 带白的猫：肩上一圈白围脖（大半压在头下面）
+  if (white) out.push(`<ellipse cx="100" cy="108" rx="34" ry="17" fill="${pal.light}" stroke="none"/>`)
+  // 前爪从脸两边伸出来
+  ;[[56, 98, -18], [144, 98, 18]].forEach(([x, y, r]) => {
+    out.push(`<ellipse cx="${x}" cy="${y}" rx="12" ry="16" transform="rotate(${r} ${x} ${y})" fill="${pal.paw}"/>`)
+    out.push(`<path d="M${x - 4} ${y - 12} v5 M${x + 4} ${y - 12} v5" stroke-width="2" transform="rotate(${r} ${x} ${y})"/>`)
+  })
+  out.push(`<g transform="translate(100 66) scale(1.22)">${headSvg(c, parts, pal)}</g>`)
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${TOP_VIEW.w} ${TOP_VIEW.h}" fill="none" stroke="${INK}" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">${out.join('')}</svg>`
+}
+
+function svgUri(svg) {
+  if (!svg) return ''
+  if (_uriCache[svg]) return _uriCache[svg]
+  const bytes = new Uint8Array(svg.length)
+  for (let i = 0; i < svg.length; i++) bytes[i] = svg.charCodeAt(i) & 0xff
+  const uri = 'data:image/svg+xml;base64,' + wx.arrayBufferToBase64(bytes.buffer)
+  _uriCache[svg] = uri
+  return uri
+}
+
+/** 撸猫场景用的三张图：平时 / 舒服 / 不乐意 */
+function topViewUris(coat) {
+  return {
+    idle: svgUri(topViewSvg(coat, 'idle')),
+    happy: svgUri(topViewSvg(coat, 'happy')),
+    grump: svgUri(topViewSvg(coat, 'grump'))
+  }
 }
 
 const _uriCache = {}
@@ -542,6 +649,11 @@ module.exports = {
   partsOf,
   avatarSvg,
   avatarUri,
+  TOP_VIEW,
+  topZones,
+  topZoneAt,
+  topViewSvg,
+  topViewUris,
   coatFromPixels,
   extractCoat
 }

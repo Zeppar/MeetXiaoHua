@@ -17,7 +17,7 @@
 | `--color-bg-deep` | `#f4ede2` | 纸的阴面、分区底、进度条底 |
 | `--color-surface` | `#fffdf9` | 卡片纸 |
 | `--color-title` | `#2b2622` | 暖墨：标题、描边按钮 |
-| `--color-text` / `--color-text-2` / `--color-muted` | `#4a423b` / `#6b6158` / `#9a8f84` | 正文 / 次要 / 弱化 |
+| `--color-text` / `--color-text-2` / `--color-muted` | `#4a423b` / `#6b6158` / `#756a5f` | 正文 / 次要 / 弱化 |
 | `--color-line` | 暖棕 14% | 边框、虚线 |
 | `--color-primary` / `-deep` / `-ink` / `-soft` | 橘猫橙 | 主操作 / 按下 / 浅底上的橙字 / 橙色浅底 |
 | `--color-mint*` | 薄荷 | 在家、成功、完成 |

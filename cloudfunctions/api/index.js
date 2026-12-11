@@ -44,6 +44,17 @@ function normalizeCoat(raw) {
   return coat
 }
 /** 品种变了：把毛色标成旧版（v=1），小屋会按照片重算部件；用户手选过的部件（custom）会保留 */
+/** 用户在拍照页说过「不是它」的那些猫卡 id（最多记 12 个）：以后认熟面孔时不再把这一对混着问 */
+function normalizeNotSame(list) {
+  if (!Array.isArray(list)) return []
+  const out = []
+  list.forEach((id) => {
+    const s = String(id || '').trim()
+    if (s && s.length <= 64 && out.indexOf(s) < 0) out.push(s)
+  })
+  return out.slice(0, 12)
+}
+
 function staleCoat(coat) {
   const c = normalizeCoat(coat)
   return c ? { ...c, v: 1 } : null
@@ -228,6 +239,28 @@ async function getProfile(openid) {
   return { user: { ...user, stats } }
 }
 
+/** 家具摆放只收 id、位置（百分比）和是否摆出来；数量和取值都卡住，免得写进脏数据 */
+function normalizeFurniture(list) {
+  if (!Array.isArray(list)) return []
+  const seen = {}
+  const out = []
+  for (const f of list) {
+    const id = f && typeof f.id === 'string' ? f.id.slice(0, 32) : ''
+    const x = Number(f && f.x)
+    const y = Number(f && f.y)
+    if (!id || seen[id] || !Number.isFinite(x) || !Number.isFinite(y)) continue
+    seen[id] = true
+    out.push({
+      id,
+      x: Math.round(Math.max(0, Math.min(100, x)) * 10) / 10,
+      y: Math.round(Math.max(0, Math.min(100, y)) * 10) / 10,
+      placed: f.placed !== false
+    })
+    if (out.length >= 40) break
+  }
+  return out
+}
+
 async function updateProfile(openid, payload = {}) {
   if (payload.nickName !== undefined) {
     const { pass } = await security.checkText(openid, clampText(payload.nickName, 20))
@@ -257,6 +290,11 @@ async function updateProfile(openid, payload = {}) {
     for (const key of Object.keys(defaultSettings())) {
       if (typeof payload.settings[key] === 'boolean') data['settings.' + key] = payload.settings[key]
     }
+  }
+  // 小屋家具摆放：换手机、重装后还在
+  if (payload.roomFurniture !== undefined) {
+    data.roomFurniture = _.set(normalizeFurniture(payload.roomFurniture))
+    data.roomFurnitureAt = Date.now()
   }
   if (Object.keys(data).length) {
     await db.collection('users').doc(user._id).update({ data })
@@ -524,19 +562,25 @@ async function queryOwnedCards(openid, { limit = Infinity, breed } = {}) {
   ).slice(0, limit)
 }
 
-async function listCards(openid, { limit = 100, breed } = {}) {
+/**
+ * 一页最多 100 张；offset 往后翻。hasMore 告诉小程序后面还有没有：
+ * 小程序据此把整本图鉴取全（超过 100 只猫的用户换设备也不丢），也据此判断「云端确实没有这张卡了」。
+ */
+async function listCards(openid, { limit = 100, offset = 0, breed } = {}) {
   const size = Math.min(100, Math.max(1, Math.floor(Number(limit) || 100)))
-  return { cards: await queryOwnedCards(openid, { limit: size, breed }) }
+  const skip = Math.min(5000, Math.max(0, Math.floor(Number(offset) || 0)))
+  const all = await queryOwnedCards(openid, { limit: skip + size + 1, breed })
+  return { cards: all.slice(skip, skip + size), hasMore: all.length > skip + size }
 }
 
 async function getCard(openid, cardId) {
   if (!cardId) return { card: null }
   try {
-    const res = await db.collection('cards').doc(cardId).get()
-    const card = res.data
-    if (!card) return { card: null }
+    // gone：确实没有这张卡了（删了、送走了、不是你的）。查库出错时不带 gone，小程序不会据此清本机数据
+    const card = await readDocument(db.collection('cards').doc(cardId))
+    if (!card) return { card: null, gone: true }
     if (!cardBelongsTo(card, openid) && (card._openid || card.ownerOpenId)) {
-      return { card: null }
+      return { card: null, gone: true }
     }
     // 无归属的历史卡：允许当前用户读取并顺带打上 ownerOpenId（_openid 可能改不了）
     if (!cardBelongsTo(card, openid)) {
@@ -616,6 +660,7 @@ function buildCard(openid, payload, geo) {
     cutoutPath: payload.cutoutPath || '',
     originalPath: payload.originalPath || '',
     photoIdentities: appendIdentity([], normalizePhotoIdentity(payload.photoIdentity)),
+    notSameAs: normalizeNotSame(payload.notSameAs),
     coat: normalizeCoat(payload.coat),
     breed,
     recognizedBreed,
@@ -693,6 +738,7 @@ async function updateCard(openid, cardId, patch = {}) {
     data.mediaRisky = false
   }
   if (patch.mattingFailed !== undefined) data.mattingFailed = !!patch.mattingFailed
+  if (patch.notSameAs !== undefined) data.notSameAs = _.set(normalizeNotSame(patch.notSameAs))
   if (patch.coat !== undefined) data.coat = _.set(normalizeCoat(patch.coat))
   else if (data.breed !== undefined && data.breed !== card.breed && card.coat) data.coat = _.set(staleCoat(card.coat))
   // 纪念模式：设为纪念后不再出门、不能送去流浪、不参与熟面孔匹配
@@ -944,29 +990,43 @@ async function listBreedReviews(openid, { status } = {}) {
 }
 
 async function listMemories(openid, cardId) {
-  const res = await db
-    .collection('memories')
-    .where({ _openid: openid, cardId })
-    .orderBy('createdAt', 'asc')
-    .get()
-  return { memories: res.data || [] }
+  // 云数据库一次最多给 100 条：常见面的老朋友记忆会超过，翻页取全（上限 1000 条）
+  const memories = []
+  const query = db.collection('memories').where({ _openid: openid, cardId }).orderBy('createdAt', 'asc')
+  for (let offset = 0; offset < 1000; offset += 100) {
+    const { data = [] } = await query.skip(offset).limit(100).get()
+    memories.push(...data)
+    if (data.length < 100) break
+  }
+  return { memories }
 }
 
 async function createMemory(openid, payload = {}) {
   const { card } = await getCard(openid, payload.cardId)
   if (!card) return { error: 'card not found', code: 'NOT_FOUND' }
   const identity = normalizePhotoIdentity(payload.photoIdentity)
+  // 断网时先存在手机里、之后补传的记忆：clientId 防止重试时存两条，clientCreatedAt 保住当时的时间
+  const clientId = clampText(payload.clientId || '', 64)
+  if (clientId) {
+    try {
+      const dup = await db.collection('memories').where({ _openid: openid, clientId }).limit(1).get()
+      if (dup.data && dup.data[0]) return { memory: dup.data[0], deduped: true }
+    } catch (e) {
+      /* 查不到就照常新建 */
+    }
+  }
   const doc = {
     _openid: openid,
     ownerOpenId: openid,
     cardId: payload.cardId,
+    clientId,
     text: clampText(payload.text, 200),
     imageFileId: payload.imageFileId || '',
     imagePath: payload.imagePath || '',
     encounter: !!payload.encounter,
     // 发生时间：再遇见固定等于记录时间；相册老照片可以选过去的日期
     happenedAt: payload.encounter ? 0 : validPastTime(payload.happenedAt),
-    createdAt: Date.now()
+    createdAt: validPastTime(payload.clientCreatedAt) || Date.now()
   }
   if (!doc.happenedAt) doc.happenedAt = doc.createdAt
   const memory = await db.runTransaction(async (tx) => {
@@ -980,7 +1040,7 @@ async function createMemory(openid, payload = {}) {
     if (doc.encounter) {
       const count = Number(current.encounterCount)
       data.encounterCount = (Number.isFinite(count) && count >= 1 ? Math.floor(count) : 1) + 1
-      data.lastSeenAt = doc.createdAt
+      data.lastSeenAt = Math.max(Number(current.lastSeenAt) || 0, doc.createdAt)
       data.intimacy = Math.min(100, (Number(current.intimacy) || 0) + ENCOUNTER_INTIMACY)
     }
     await ref.update({ data })
@@ -992,9 +1052,10 @@ async function createMemory(openid, payload = {}) {
 }
 
 async function deleteMemory(openid, memoryId) {
-  const res = await db.collection('memories').doc(memoryId).get()
-  const memory = res.data
-  if (!memory || memory._openid !== openid) return { error: 'not found', code: 'NOT_FOUND' }
+  // 已经不在了（另一台手机删过、补传重试）：当作删成功，免得小程序一直重试
+  const memory = await readDocument(db.collection('memories').doc(String(memoryId || '')))
+  if (!memory) return { ok: true, gone: true, cardId: '' }
+  if (memory._openid !== openid) return { error: 'not found', code: 'NOT_FOUND' }
   await db.collection('memories').doc(memoryId).remove()
   const countRes = await db.collection('memories').where({ cardId: memory.cardId }).count()
   await db.collection('cards').doc(memory.cardId).update({ data: { memoryCount: countRes.total } })
@@ -1095,12 +1156,212 @@ function buildReport(outing, card, showDistance, log) {
   }
 }
 
+/** 这只猫离开图鉴（送去流浪 / 删除）后，小屋该是什么样：同住的顶上来，没有就空着 */
+function roomWithoutCard(current, cardId, remaining, now) {
+  const roomMateIds = Array.isArray(current.roomMateIds)
+    ? current.roomMateIds.filter((id) => id && id !== cardId)
+    : []
+  let displayCardId = current.displayCardId || ''
+  if (displayCardId === cardId) {
+    const next = remaining.find((item) => item._id !== cardId)
+    displayCardId = roomMateIds.shift() || (next && next._id) || ''
+  }
+  const room = { displayCardId, roomMateIds }
+  if (!isAway(current.outing) && current.outing.cardId === cardId) {
+    room.outing = Object.assign({}, current.outing, {
+      status: displayCardId ? 'home' : 'idle',
+      cardId: displayCardId,
+      homeSince: displayCardId ? now : 0,
+      homeDuration: displayCardId ? randBetweenHours(6, 12) : 0
+    })
+  }
+  return room
+}
+
+/**
+ * 删除猫卡：只删自己这一份，不进流浪池（拍错了、拍重了、不想留了）。
+ * 它的记忆、出门记录、云端照片一起删；别人猫友 / 来访记录里留着的它的照片也清掉。
+ * 纪念的猫也可以删：这是用户自己的数据。
+ */
+async function deleteCard(openid, cardId) {
+  const { card } = await getCard(openid, cardId)
+  // 已经不在了（重复点、另一台设备删过）：当成功，让本机也清掉
+  if (!card) return { ok: true, gone: true }
+
+  const user = await ensureUser(openid)
+  const { cards: remaining } = await listCards(openid, { limit: 2 })
+  const now = Date.now()
+  const active = await db.collection('visits').where({
+    ownerOpenId: openid, guestCardId: cardId, status: 'active', leaveAt: _.gt(now)
+  }).limit(100).get()
+  if (active.data.some((v) => !v.fromReleased)) {
+    const atFriend = active.data.some((v) => v.fromInvite)
+    return {
+      error: atFriend ? '它正在好友家串门，回来后才能删除' : '这只猫还在外面，回来后才能删除',
+      code: 'CAT_AWAY'
+    }
+  }
+
+  const result = await db.runTransaction(async (tx) => {
+    const userRef = tx.collection('users').doc(user._id)
+    const cardRef = tx.collection('cards').doc(cardId)
+    const current = normalizeUser((await userRef.get()).data)
+    const cat = await readDocument(cardRef)
+    if (!cardBelongsTo(cat, openid)) return { ok: true, gone: true }
+    if (isAway(current.outing) && current.outing.cardId === cardId) {
+      return { error: '这只猫还在外面，回来后才能删除', code: 'CAT_AWAY' }
+    }
+    const room = roomWithoutCard(current, cardId, remaining, now)
+    await cardRef.remove()
+    await userRef.update({ data: room })
+    return { ok: true, room }
+  })
+  if (!result.ok || result.gone) return result
+
+  // 下面都是清理：卡已经删了，哪一步失败都不影响结果，只记日志
+  const quiet = (label, job) => Promise.resolve().then(job).catch((e) => console.warn('[deleteCard]', label, e && (e.message || e.errMsg)))
+  const files = [card.cutoutFileId, card.originalFileId, card.cutoutPath, card.originalPath].map(cloudFileOf)
+  await quiet('memories', async () => {
+    while (true) {
+      const { data = [] } = await db.collection('memories').where({ _openid: openid, cardId }).limit(100).get()
+      if (!data.length) break
+      data.forEach((m) => files.push(cloudFileOf(m.imageFileId), cloudFileOf(m.imagePath)))
+      await db.collection('memories').where({ _id: _.in(data.map((m) => m._id)) }).remove()
+    }
+  })
+  await Promise.all([
+    quiet('stats', () => recomputeStats(openid)),
+    quiet('outingLogs', () => db.collection('outingLogs').where({ _openid: openid, cardId }).remove()),
+    quiet('friends', () => db.collection('cat_friends').where({ _openid: openid, myCardId: cardId }).remove()),
+    quiet('snapshots', () => clearRiskySnapshots(cardId))
+  ])
+  const fileList = files.filter((f, i) => f && files.indexOf(f) === i).slice(0, 50)
+  if (fileList.length) {
+    await quiet('files', async () => {
+      // 收下的流浪卡片和原主人的「流浪的卡片」共用同一张图：还有人在用的不删
+      const pool = db.collection('released_cats')
+      const [byCutout, byOriginal] = await Promise.all([
+        pool.where({ cutoutFileId: _.in(fileList) }).limit(100).get(),
+        pool.where({ originalFileId: _.in(fileList) }).limit(100).get()
+      ])
+      const shared = {}
+      ;[...(byCutout.data || []), ...(byOriginal.data || [])].forEach((r) => {
+        shared[r.cutoutFileId] = true
+        shared[r.originalFileId] = true
+      })
+      const own = fileList.filter((f) => !shared[f])
+      if (own.length) await cloud.deleteFile({ fileList: own })
+    })
+  }
+  return result
+}
+
+/**
+ * 删除我的全部数据（注销）：猫卡、记忆、照片、出门和来访记录、猫友、流浪的卡片、提醒、用户资料。
+ * 别人记录里我的猫：照片清掉，猫友关系解除。别人已经收下的流浪卡片归别人了，不动。
+ * 举报记录留着（处理违规要用）。可以重复调用：中途超时再点一次会接着删。
+ */
+async function deleteAccount(openid, { confirm } = {}) {
+  if (confirm !== 'DELETE') return { error: '需要再确认一次', code: 'BAD_REQUEST' }
+  const failed = []
+  const step = (label, job) => Promise.resolve().then(job).catch((e) => {
+    // 这个环境里压根没建过的集合：没有东西可删，不算失败
+    if (isMissingCollection(e)) return
+    failed.push(label)
+    console.warn('[deleteAccount]', label, e && (e.message || e.errMsg))
+  })
+  const files = []
+  const chunks = (list, size) => Array.from({ length: Math.ceil(list.length / size) }, (_x, i) => list.slice(i * size, (i + 1) * size))
+  // 分批删：先取一批、记下要删的图，再按 id 删掉，直到取不到
+  const purge = (name, where, collect) => step(name, async () => {
+    while (true) {
+      const { data = [] } = await db.collection(name).where(where).limit(100).get()
+      if (!data.length) break
+      if (collect) data.forEach(collect)
+      await db.collection(name).where({ _id: _.in(data.map((d) => d._id)) }).remove()
+    }
+  })
+
+  const cards = await queryOwnedCards(openid)
+  const cardIds = cards.map((c) => c._id)
+  cards.forEach((c) => files.push(c.cutoutFileId, c.originalFileId, c.cutoutPath, c.originalPath))
+
+  // 别人记录里我的猫：照片清掉；我的猫在别人家的串门、别人猫友里的我，都撤掉
+  for (const ids of chunks(cardIds, 50)) {
+    await step('snapshots', () => clearRiskySnapshots(_.in(ids)))
+    await step('duels', () => db.collection('duels').where({ myCardId: _.in(ids) }).remove())
+  }
+  await Promise.all([
+    purge('memories', { _openid: openid }, (m) => files.push(m.imageFileId, m.imagePath)),
+    purge('released_cats', { releasedBy: openid }, (r) => {
+      files.push(r.cutoutFileId, r.originalFileId)
+      if (r.card) files.push(r.card.cutoutFileId, r.card.originalFileId)
+    }),
+    step('friends', () => db.collection('cat_friends').where(_.or([{ _openid: openid }, { friendOwnerOpenId: openid }])).remove()),
+    step('visits', () => db.collection('visits').where(_.or([{ hostOpenId: openid }, { ownerOpenId: openid }])).remove()),
+    // usage_daily（当天抠图次数）不删：只有次数，留着防止靠反复注销刷额度
+    ...['outingLogs', 'visitLogs', 'visit_invites', 'card_shares', 'breed_reviews', 'reminders', 'events']
+      .map((name) => step(name, () => db.collection(name).where({ _openid: openid }).remove()))
+  ])
+  for (const ids of chunks(cardIds, 50)) {
+    await step('cards', () => db.collection('cards').where({ _id: _.in(ids) }).remove())
+  }
+
+  // 照片：还有别人的卡在用的（收下的流浪卡片和原图共用）不删
+  const own = files.map(cloudFileOf).filter((f, i, all) => f && all.indexOf(f) === i)
+  for (const batch of chunks(own, 50)) {
+    await step('files', async () => {
+      const [byCutout, byOriginal, poolCutout, poolOriginal] = await Promise.all([
+        db.collection('cards').where({ cutoutFileId: _.in(batch) }).limit(100).get(),
+        db.collection('cards').where({ originalFileId: _.in(batch) }).limit(100).get(),
+        db.collection('released_cats').where({ cutoutFileId: _.in(batch) }).limit(100).get(),
+        db.collection('released_cats').where({ originalFileId: _.in(batch) }).limit(100).get()
+      ])
+      const inUse = {}
+      ;[byCutout, byOriginal, poolCutout, poolOriginal].forEach((res) => (res.data || []).forEach((d) => {
+        inUse[d.cutoutFileId] = true
+        inUse[d.originalFileId] = true
+      }))
+      const free = batch.filter((f) => !inUse[f])
+      if (free.length) await cloud.deleteFile({ fileList: free })
+    })
+  }
+
+  // 有哪一步没删干净：用户记录先留着，让小程序提示再试一次
+  if (failed.length) return { error: '还有一部分没删完，请再试一次', code: 'PARTIAL', failed }
+  await db.collection('users').where({ _openid: openid }).remove()
+  return { ok: true, cards: cardIds.length }
+}
+
+/** 送去流浪后的反悔期 */
+const RELEASE_RECALL_MS = 24 * HOUR_MS
+const RELEASE_TOAST = '它在门口准备出发，24 小时内还能叫回来。'
+
+function cardSnapshot(card) {
+  const copy = { ...card }
+  delete copy._id
+  return copy
+}
+
+/** 留着备召回的整卡只在云端用，不发给小程序 */
+function withoutSnapshot(released) {
+  if (!released || released.card === undefined) return released
+  const copy = { ...released }
+  delete copy.card
+  return copy
+}
+
+/** 还在反悔期里：别人遇不到它 */
+function isLeaving(released, now) {
+  return !!released && released.status === 'leaving' && released.goAt > now
+}
+
 async function releaseCard(openid, cardId) {
   const { card } = await getCard(openid, cardId)
   if (!card) {
     const { data } = await db.collection('released_cats').where({ releasedBy: openid, cardId }).limit(1).get()
     return data && data[0]
-      ? { ok: true, released: data[0], toast: '它的卡片去流浪了，也许会去别人家串门。' }
+      ? { ok: true, released: withoutSnapshot(data[0]), toast: RELEASE_TOAST }
       : { error: 'card not found', code: 'NOT_FOUND' }
   }
 
@@ -1131,23 +1392,7 @@ async function releaseCard(openid, cardId) {
     }
     if (cat.memorial) return { error: '纪念的猫会一直留在你的手帐里', code: 'MEMORIAL' }
 
-    const roomMateIds = Array.isArray(current.roomMateIds)
-      ? current.roomMateIds.filter((id) => id && id !== cardId)
-      : []
-    let displayCardId = current.displayCardId || ''
-    if (displayCardId === cardId) {
-      const next = remaining.find((item) => item._id !== cardId)
-      displayCardId = roomMateIds.shift() || (next && next._id) || ''
-    }
-    const room = { displayCardId, roomMateIds }
-    if (!isAway(current.outing) && current.outing.cardId === cardId) {
-      room.outing = Object.assign({}, current.outing, {
-        status: displayCardId ? 'home' : 'idle',
-        cardId: displayCardId,
-        homeSince: displayCardId ? now : 0,
-        homeDuration: displayCardId ? randBetweenHours(6, 12) : 0
-      })
-    }
+    const room = roomWithoutCard(current, cardId, remaining, now)
 
     const released = {
       _openid: openid,
@@ -1165,7 +1410,11 @@ async function releaseCard(openid, cardId) {
       releasedAt: now,
       visitCount: 0,
       lastVisitAt: 0,
-      status: 'wandering',
+      // 先在门口等 24 小时：这段时间别人遇不到它，主人可以叫回来；到点才真正去流浪
+      status: 'leaving',
+      goAt: now + RELEASE_RECALL_MS,
+      // 整张卡留一份，召回时原样放回图鉴；出发后删掉，不带着地点、备注去流浪
+      card: cardSnapshot(cat),
       adoptedBy: '',
       adoptedAt: 0,
       adoptedCardId: ''
@@ -1173,13 +1422,50 @@ async function releaseCard(openid, cardId) {
     const added = await tx.collection('released_cats').add({ data: released })
     await cardRef.remove()
     await userRef.update({ data: room })
-    return { ok: true, room, released: { _id: added._id, ...released }, toast: '它的卡片去流浪了，也许会去别人家串门。' }
+    return { ok: true, room, released: withoutSnapshot({ _id: added._id, ...released }), toast: RELEASE_TOAST }
   })
   if (result.ok) {
     await recomputeStats(openid).catch((e) => console.warn('release stats fail', e))
-    await db.collection('cat_friends').where({ _openid: openid, myCardId: cardId }).remove()
-      .catch((e) => console.warn('release friends fail', e))
   }
+  return result
+}
+
+/** 到点了：真正去流浪。删掉留着备召回的整卡，猫友关系这时才解除 */
+async function departReleased(released) {
+  await db.collection('released_cats').doc(released._id).update({
+    data: { status: 'wandering', card: _.remove() }
+  })
+  await db.collection('cat_friends').where({ _openid: released.releasedBy, myCardId: released.cardId }).remove()
+    .catch((e) => console.warn('release friends fail', e && (e.message || e.errMsg)))
+}
+
+/** 24 小时内把准备去流浪的卡叫回来：原样放回图鉴（记忆、猫友都还在），不自动放回小屋 */
+async function recallReleased(openid, { releasedId, cardId } = {}) {
+  let id = String(releasedId || '')
+  if (!id && cardId) {
+    const { data = [] } = await db.collection('released_cats').where({ releasedBy: openid, cardId }).limit(1).get()
+    id = data[0] ? data[0]._id : ''
+  }
+  if (!id) return { error: '找不到这张卡片', code: 'NOT_FOUND' }
+  const now = Date.now()
+  const result = await db.runTransaction(async (tx) => {
+    const releasedRef = tx.collection('released_cats').doc(id)
+    const released = await readDocument(releasedRef)
+    if (!released || released.releasedBy !== openid) return { error: '找不到这张卡片', code: 'NOT_FOUND' }
+    if (released.status !== 'leaving' || !(released.goAt > now) || !released.card) {
+      return { error: '它已经出发了，叫不回来了', code: 'TOO_LATE' }
+    }
+    const cardRef = tx.collection('cards').doc(released.cardId)
+    let card = await readDocument(cardRef)
+    if (!card) {
+      card = { ...released.card, _openid: openid, ownerOpenId: openid }
+      delete card._id
+      await cardRef.set({ data: card })
+    }
+    await releasedRef.remove()
+    return { ok: true, card: { ...card, _id: released.cardId } }
+  })
+  if (result.ok) await recomputeStats(openid).catch((e) => console.warn('recall stats fail', e))
   return result
 }
 
@@ -1203,10 +1489,13 @@ async function maybeSpawnReleasedVisitor(openid, now) {
       .limit(40)
       .get()
     pool = res.data || []
+    // 反悔期满了、还没人碰过的：这时才算进流浪的队伍
+    const due = await db.collection('released_cats').where({ status: 'leaving', goAt: _.lte(now) }).limit(20).get()
+    pool = pool.concat(due.data || [])
   } catch (e) {
     try {
       const res = await db.collection('released_cats').limit(40).get()
-      pool = (res.data || []).filter((r) => r.status === 'wandering')
+      pool = (res.data || []).filter((r) => r.status === 'wandering' || (r.status === 'leaving' && r.goAt <= now))
     } catch (e2) {
       return null
     }
@@ -1224,13 +1513,16 @@ async function maybeSpawnReleasedVisitor(openid, now) {
         ? `流浪的「${pick.name}」来串门了。`
         : '一张流浪的猫卡路过你家，停了下来。'
 
+  let departed = null
   return db.runTransaction(async (tx) => {
     const userRef = tx.collection('users').doc(user._id)
     const releasedRef = tx.collection('released_cats').doc(pick._id)
     const current = normalizeUser((await userRef.get()).data)
     const released = await readDocument(releasedRef)
     if (!current.settings.allowVisitors || now - (current._lastReleasedVisitorAt || 0) < 2 * HOUR_MS) return null
-    if (!released || released.status !== 'wandering') return null
+    if (!released || isLeaving(released, now)) return null
+    if (released.status !== 'wandering' && released.status !== 'leaving') return null
+    departed = released.status === 'leaving' ? released : null
 
     const added = await tx.collection('visits').add({
       data: {
@@ -1255,10 +1547,19 @@ async function maybeSpawnReleasedVisitor(openid, now) {
       }
     })
     await releasedRef.update({
-      data: { status: 'visiting', visitCount: (released.visitCount || 0) + 1, lastVisitAt: now }
+      data: {
+        status: 'visiting', visitCount: (released.visitCount || 0) + 1, lastVisitAt: now,
+        ...(departed ? { card: _.remove() } : {})
+      }
     })
     await userRef.update({ data: { _lastReleasedVisitorAt: now } })
     return added._id
+  }).then(async (visitId) => {
+    if (visitId && departed) {
+      await db.collection('cat_friends').where({ _openid: departed.releasedBy, myCardId: departed.cardId }).remove()
+        .catch((e) => console.warn('release friends fail', e && (e.message || e.errMsg)))
+    }
+    return visitId
   })
 }
 
@@ -1340,8 +1641,12 @@ async function backfillInboundVisitLogs(openid) {
   }
 }
 
-function releasedStatusView(item, visitingMap) {
-  if (!item) return item
+function releasedStatusView(raw, visitingMap, now = Date.now()) {
+  if (!raw) return raw
+  const item = withoutSnapshot(raw)
+  if (isLeaving(item, now)) {
+    return { ...item, status: 'leaving', statusLabel: '准备出发', statusTone: 'leaving', canRecall: true, recallUntil: item.goAt }
+  }
   if (item.status === 'adopted') {
     return { ...item, status: 'adopted', statusLabel: '卡片已被收下', statusTone: 'adopted' }
   }
@@ -1376,7 +1681,15 @@ async function listMyReleased(openid) {
     /* ignore */
   }
 
-  return { list: list.map((item) => releasedStatusView(item, visitingMap)) }
+  // 反悔期满的顺手送出门（没人来访时也不会一直挂着「准备出发」）
+  const now = Date.now()
+  for (const item of list) {
+    if (item.status !== 'leaving' || item.goAt > now) continue
+    await departReleased(item).catch((e) => console.warn('depart released fail', e && (e.message || e.errMsg)))
+    item.status = 'wandering'
+  }
+
+  return { list: list.map((item) => releasedStatusView(item, visitingMap, now)) }
 }
 
 async function adoptVisitor(openid, { visitId, geo, placeText } = {}) {
@@ -2110,7 +2423,18 @@ async function listCatFriends(openid, { cardId } = {}) {
     rows.push(...data)
     if (data.length < 100) break
   }
-  return { friends: (await refreshFriends(rows.filter((r) => !r.hidden))).map(publicRelation) }
+  // 正在门口等着去流浪的猫已经不在图鉴里：它的猫友先不显示（叫回来就又有了）
+  let leavingIds = []
+  if (!cardId && rows.length) {
+    try {
+      const { data = [] } = await db.collection('released_cats').where({ releasedBy: openid, status: 'leaving' }).limit(100).get()
+      leavingIds = data.map((r) => r.cardId)
+    } catch (e) {
+      /* 查不到就照常显示 */
+    }
+  }
+  const shown = rows.filter((r) => !r.hidden && leavingIds.indexOf(r.myCardId) < 0)
+  return { friends: (await refreshFriends(shown)).map(publicRelation) }
 }
 
 const REPORT_REASONS = ['图片不合适', '名字不合适', '其他问题']
@@ -2366,6 +2690,9 @@ async function onMediaCheckResult(evt) {
     await cards.update({ data: { mediaRisky: true } })
     const { data = [] } = await cards.limit(10).get()
     for (const card of data) await clearRiskySnapshots(card._id)
+    // 正在门口等出发的卡不在 cards 里：把留着备召回的那份也标上，叫回来后不会又带着风险图
+    await db.collection('released_cats').where({ status: 'leaving', 'card.mediaTraceId': evt.traceId })
+      .update({ data: { 'card.mediaRisky': true, cutoutPath: '', originalPath: '', cutoutFileId: '', originalFileId: '' } })
   } catch (e) {
     console.warn('[security] mark risky fail', evt.traceId, e && e.message)
   }
@@ -2466,8 +2793,14 @@ async function runAction(action, event, openid) {
         return await listBreedReviews(openid, event)
       case 'releaseCard':
         return await releaseCard(openid, event.cardId)
+      case 'deleteCard':
+        return await deleteCard(openid, event.cardId)
       case 'listMyReleased':
         return await listMyReleased(openid)
+      case 'recallReleased':
+        return await recallReleased(openid, event)
+      case 'deleteAccount':
+        return await deleteAccount(openid, event)
       case 'adoptVisitor':
         return await adoptVisitor(openid, event)
       case 'listMemories':

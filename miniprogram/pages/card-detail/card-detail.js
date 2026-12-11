@@ -28,6 +28,10 @@ const PLACE_HERE_WINDOW_MS = 30 * 60 * 1000
 const nav = require('../../utils/navigate')
 const pageLoad = require('../../utils/page-load')
 const catAvatar = require('../../utils/cat-avatar')
+const { makeStickerWithCloudMatting } = require('../../services/cloud-matting')
+
+/** 补贴纸时精修最多等多久；超时就用快速抠出来的那版 */
+const RESTICKER_REFINE_MS = 30000
 
 /** 「换个样子」里每一组部件的名字；花色跟着照片走，不让改 */
 const DRESS_GROUPS = [
@@ -125,7 +129,9 @@ Page({
     showDress: false,
     dressPreview: '',
     dressGroups: [],
-    dressBusy: false
+    dressBusy: false,
+    canResticker: false,
+    restickering: false
   },
 
   cardId: '',
@@ -251,6 +257,7 @@ Page({
         // 没有地点：不替用户猜，给两个补法；超过 30 分钟就不提供「记下这里」
         needPlace: !normalizeGeo(named.geo) && String(this.cardId).indexOf('debug_') !== 0,
         canPlaceHere: Date.now() - (Number(named.shotAt) || 0) <= PLACE_HERE_WINDOW_MS,
+        canResticker: !!named.mattingFailed && String(this.cardId).indexOf('debug_') !== 0,
         canDressUp: canDressUp(named),
         avatarImage: canDressUp(named) ? catAvatar.avatarUri(named.coat) : ''
       })
@@ -269,6 +276,85 @@ Page({
         }, 4200)
       }
     })
+  },
+
+  // ---------- 原图卡补贴纸 ----------
+
+  /** 找一张能拿去抠图的本地原图：本机文件还在就用它，不在就从云端下 */
+  async _originalForMatting(card) {
+    const fs = wx.getFileSystemManager()
+    const isCloud = (p) => /^cloud:\/\//.test(String(p || ''))
+    const exists = (p) =>
+      new Promise((resolve) => {
+        if (!p || isCloud(p) || /^https?:/i.test(p)) return resolve(false)
+        fs.access({ path: p, success: () => resolve(true), fail: () => resolve(false) })
+      })
+    for (const p of [card.originalPath, card.cutoutPath]) {
+      if (await exists(p)) return p
+    }
+    const cloud = [card.originalFileId, card.cutoutFileId, card.originalPath, card.cutoutPath].find(isCloud)
+    if (cloud) {
+      return new Promise((resolve) => {
+        wx.cloud.downloadFile({ fileID: cloud, success: (r) => resolve(r.tempFilePath || ''), fail: () => resolve('') })
+      })
+    }
+    // 没开云的开发环境：临时链接当次会话里还能用
+    return card.originalPath || card.cutoutPath || ''
+  },
+
+  /** 服务忙时先用原图存下的卡：现在重新抠一次，抠好了换成贴纸（原图留着） */
+  async onResticker() {
+    const card = this.data.card
+    if (!card || !card.mattingFailed || !this.data.canResticker || this._restickering) return
+    this._restickering = true
+    this.setData({ restickering: true })
+    wx.showLoading({ title: '正在抠图…', mask: true })
+    track('resticker_start', {})
+    try {
+      const src = await this._originalForMatting(card)
+      if (!src) throw new Error('原图找不到了，可以去图鉴给它补一张图')
+      const canvas = await this._canvasNode('stickerCanvas')
+      const sticker = await makeStickerWithCloudMatting(src, { canvas, forceRembgFull: true })
+      if (!sticker || !sticker.ok || !sticker.cutoutPath || sticker.mattingFailed || sticker.cutoutPath === src) {
+        const code = (sticker && sticker.code) || 'MATTING_FAILED'
+        const busy = code === 'BUSY' || code === 'TIMEOUT' || code === 'REMBG_UNREACHABLE'
+        const err = new Error(
+          code === 'DAILY_LIMIT'
+            ? (sticker && sticker.message) || '今天抠图次数用完了，明天再来补'
+            : busy
+              ? '抠图服务还在忙，晚点再来补'
+              : '这张没抠出来，换个时间再试试'
+        )
+        err.code = code
+        throw err
+      }
+      let cutout = sticker.cutoutPath
+      // 和拍照时一样：先有快速版，再等精修；精修失败或太慢就用快速版
+      if (sticker.needsRefine && typeof sticker.refine === 'function') {
+        wx.showLoading({ title: '精细抠图中…', mask: true })
+        const refined = await Promise.race([
+          Promise.resolve().then(() => sticker.refine()).catch(() => null),
+          new Promise((resolve) => setTimeout(() => resolve(null), RESTICKER_REFINE_MS))
+        ])
+        if (refined && refined.ok && refined.cutoutPath) cutout = refined.cutoutPath
+      }
+      if (this.__mxhUnloaded) return
+      wx.showLoading({ title: '贴到手帐上…', mask: true })
+      // 有贴纸了，小屋的卡通形象也顺手算好；算不出就留给小屋兜底
+      const coat = await catAvatar.extractCoat(cutout, { breed: card.breed, seed: card._id }).catch(() => null)
+      await api.restickerCard(this.cardId, cutout, coat ? { coat: catAvatar.keepCustomParts(card.coat, coat) } : {})
+      track('resticker_ok', {})
+      wx.hideLoading()
+      wx.showToast({ title: '贴纸补好了', icon: 'none' })
+      if (!this.__mxhUnloaded) this.load()
+    } catch (err) {
+      wx.hideLoading()
+      track('resticker_fail', { code: (err && err.code) || '' })
+      wx.showToast({ title: (err && err.message) || '没补成，再试一次', icon: 'none' })
+    } finally {
+      this._restickering = false
+      if (!this.__mxhUnloaded) this.setData({ restickering: false })
+    }
   },
 
   // ---------- 小屋形象：换个样子 ----------
@@ -529,14 +615,51 @@ Page({
 
   onMoreActions() {
     const memorial = !!this.data.memorial
-    const items = ['分享到朋友圈', memorial ? '取消纪念' : '设为纪念（它去了喵星）']
-    if (!memorial) items.push(copy.buttons.releaseCat)
+    const actions = [
+      ['分享到朋友圈', () => this.onOpenSharePage()],
+      [memorial ? '取消纪念' : '设为纪念（它去了喵星）', () => this.onToggleMemorial()]
+    ]
+    if (!memorial) actions.push([copy.buttons.releaseCat, () => this.onRelease()])
+    // 删除放最后：拍错了、拍重了、不想留了，只删自己这份，不会进流浪池
+    actions.push([copy.buttons.deleteCard, () => this.onDeleteCard()])
     wx.showActionSheet({
-      itemList: items,
+      itemList: actions.map((a) => a[0]),
       success: (res) => {
-        if (res.tapIndex === 0) this.onOpenSharePage()
-        if (res.tapIndex === 1) this.onToggleMemorial()
-        if (res.tapIndex === 2 && !memorial) this.onRelease()
+        const picked = actions[res.tapIndex]
+        if (picked) picked[1]()
+      }
+    })
+  },
+
+  /** 删除这张卡：和送去流浪不同，别人不会看到它；照片、记忆、出门记录一起删 */
+  onDeleteCard() {
+    if (!this.cardId || String(this.cardId).indexOf('debug_') === 0) {
+      wx.showToast({ title: '调试猫不用删', icon: 'none' })
+      return
+    }
+    wx.showModal({
+      title: copy.tips.deleteConfirmTitle,
+      content: copy.tips.deleteConfirmBody,
+      confirmText: '删除',
+      confirmColor: '#c4403c',
+      success: async (res) => {
+        if (!res.confirm || this._deleting) return
+        this._deleting = true
+        wx.showLoading({ title: '正在删除…', mask: true })
+        try {
+          await api.deleteCard(this.cardId)
+          track('card_deleted', { memorial: !!this.data.memorial, inRoom: !!this.data.isInRoom })
+          wx.hideLoading()
+          wx.showToast({ title: copy.tips.deleteOk, icon: 'none' })
+          setTimeout(() => {
+            wx.navigateBack({ fail: () => nav.switchTab(this, '/pages/album/album') })
+          }, 500)
+        } catch (err) {
+          this._deleting = false
+          wx.hideLoading()
+          const msg = err && err.code === 'BAD_ACTION' ? '云函数还没更新，暂时删不了' : (err && err.message) || '没删成，请重试'
+          wx.showToast({ title: msg, icon: 'none' })
+        }
       }
     })
   },
@@ -778,7 +901,7 @@ Page({
       title: copy.tips.releaseConfirmTitle,
       content: copy.tips.releaseConfirmBody,
       confirmText: '送去流浪',
-      confirmColor: '#c45a38',
+      confirmColor: '#c4403c',
       success: async (res) => {
         if (!res.confirm) return
         wx.showLoading({ title: '送它离开…', mask: true })

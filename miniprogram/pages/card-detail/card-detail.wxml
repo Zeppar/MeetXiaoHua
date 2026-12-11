@@ -78,7 +78,15 @@
         <text wx:if="{{showConfidence}}" class="tag tag-muted">置信度 {{card.confidence}}%</text>
       </view>
 
-      <view wx:if="{{card.mattingFailed}}" class="tip">{{mattingFailed}}</view>
+      <!-- 原图卡：服务忙时先存下的，随时可以补一张贴纸（原图留着） -->
+      <view wx:if="{{card.mattingFailed && canResticker}}" class="place-card resticker-card">
+        <view class="place-title">这张还是原图</view>
+        <view class="tiny">当时没抠成贴纸。现在可以补一张，原图会留着</view>
+        <view class="action-pair place-actions">
+          <button class="btn-secondary btn-sm grow" disabled="{{restickering}}" bindtap="onResticker">{{restickering ? '正在抠图…' : '补一张贴纸'}}</button>
+        </view>
+      </view>
+      <view wx:elif="{{card.mattingFailed}}" class="tip">{{mattingFailed}}</view>
 
       <!-- 亲密度：一排爪印 -->
       <view wx:if="{{intimacyText}}" class="bond">
@@ -166,8 +174,8 @@
         </view>
       </block>
       <view class="action-pair share-pair">
-        <button wx:if="{{!memorial}}" class="btn-secondary grow" open-type="share" data-kind="invite">邀请好友接待它</button>
-        <button class="btn-secondary grow" open-type="share" data-kind="card">分享猫卡</button>
+        <button wx:if="{{!memorial}}" class="btn-soft grow" open-type="share" data-kind="invite">邀请好友接待它</button>
+        <button class="btn-soft grow" open-type="share" data-kind="card">分享猫卡</button>
       </view>
       <button class="btn-soft btn-block poster-btn" bindtap="onMakePoster">生成海报（发朋友圈、小红书）</button>
       <!-- 送去流浪是低频操作：收进「更多」 -->
@@ -271,4 +279,6 @@
   <!-- 画海报和分享封面用，不显示 -->
   <canvas type="2d" id="posterCanvas" class="offscreen-canvas"></canvas>
   <canvas type="2d" id="coverCanvas" class="offscreen-canvas"></canvas>
+  <!-- 补贴纸时抠图、描白边用 -->
+  <canvas type="2d" id="stickerCanvas" class="offscreen-canvas"></canvas>
 </view>

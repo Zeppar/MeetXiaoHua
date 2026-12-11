@@ -1,0 +1,277 @@
+/* 撸猫场景：整屏盖在小屋上面（要压过底部导航 999 和弹窗 1000） */
+
+.ps {
+  position: fixed;
+  inset: 0;
+  z-index: 1001;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0 var(--space-4) calc(var(--space-5) + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  background:
+    radial-gradient(rgba(120, 95, 70, 0.09) 1.6rpx, transparent 1.8rpx) 0 0 / 32rpx 32rpx,
+    var(--color-bg);
+  animation: fade-in 0.2s ease both;
+}
+
+/* —— 顶栏 —— */
+.ps-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  box-sizing: border-box;
+}
+
+.ps-back {
+  flex-shrink: 0;
+  height: 64rpx;
+  line-height: 64rpx;
+  padding: 0 24rpx;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+  font-size: var(--font-sm);
+  font-weight: 700;
+  color: var(--color-title);
+}
+
+/* 右边放一个看不见的同款，把标题挤到正中 */
+.ps-ghost {
+  visibility: hidden;
+}
+
+.ps-title {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  font-size: var(--font-lg);
+  font-weight: 800;
+  color: var(--color-title);
+}
+
+/* —— 呼噜条 —— */
+.ps-meter {
+  width: 100%;
+  margin-top: var(--space-4);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.ps-meter-k {
+  flex-shrink: 0;
+  font-size: var(--font-sm);
+  font-weight: 700;
+  color: var(--color-blush-ink);
+}
+
+.ps-track {
+  flex: 1;
+  height: 20rpx;
+  border-radius: var(--radius-pill);
+  background: var(--color-bg-deep);
+  border: 2rpx solid var(--color-line);
+  overflow: hidden;
+}
+
+.ps-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(90deg, var(--color-blush) 0%, var(--color-primary) 100%);
+  transition: width 0.12s linear;
+}
+
+.ps-meter-paw {
+  flex-shrink: 0;
+  width: 40rpx;
+  height: 40rpx;
+  opacity: 0.35;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.ps-meter-paw.is-full {
+  opacity: 1;
+  transform: scale(1.2) rotate(-12deg);
+}
+
+/* —— 舞台：垫子 + 阳光 + 猫 —— */
+.ps-stage {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  margin-top: var(--space-3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ps-cushion {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 600rpx;
+  height: 760rpx;
+  max-height: 96%;
+  transform: translate(-50%, -50%) rotate(-2deg);
+  border-radius: 72rpx;
+  background: #f1e2c8;
+  border: 3rpx solid var(--color-title);
+  box-shadow: 0 10rpx 0 rgba(43, 38, 34, 0.14), var(--shadow-float);
+  overflow: hidden;
+}
+
+/* 垫子上的一圈缝线 */
+.ps-cushion::after {
+  content: '';
+  position: absolute;
+  inset: 22rpx;
+  border-radius: 52rpx;
+  border: 3rpx dashed rgba(120, 95, 70, 0.28);
+}
+
+/* 斜斜照进来的一道太阳 */
+.ps-sun {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    115deg,
+    transparent 0%,
+    transparent 30%,
+    rgba(255, 243, 196, 0.85) 30%,
+    rgba(255, 243, 196, 0.85) 62%,
+    transparent 62%
+  );
+}
+
+.ps-shadow {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 300rpx;
+  height: 440rpx;
+  margin: -190rpx 0 0 -150rpx;
+  border-radius: 50%;
+  background: rgba(90, 60, 30, 0.16);
+  filter: blur(16rpx);
+}
+
+/* 宽高比固定 200:280，和 cat-avatar 里的俯视画布一致：触摸点才能换算对 */
+.ps-cat {
+  position: relative;
+  width: 400rpx;
+  height: 560rpx;
+  flex-shrink: 0;
+  animation: ps-breathe 3.2s ease-in-out infinite;
+}
+
+.ps-cat-happy {
+  animation: ps-purr 0.9s ease-in-out infinite;
+}
+
+.ps-cat-grump {
+  animation: ps-shake 0.36s ease-in-out 2;
+}
+
+.ps-bubble {
+  position: absolute;
+  left: 50%;
+  top: 4%;
+  transform: translateX(-50%);
+  max-width: 80%;
+  padding: 12rpx 28rpx;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  border: 3rpx solid var(--color-title);
+  box-shadow: 0 6rpx 0 rgba(43, 38, 34, 0.9);
+  font-size: var(--font-md);
+  color: var(--color-title);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.ps-heart {
+  position: absolute;
+  font-size: 44rpx;
+  line-height: 1;
+  color: var(--color-blush);
+  pointer-events: none;
+  animation: ps-float 1s ease-out forwards;
+}
+
+/* —— 底部 —— */
+.ps-hint {
+  min-height: 150rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-size: var(--font-md);
+  color: var(--color-text-2);
+}
+
+.ps-hint.is-hidden {
+  visibility: hidden;
+}
+
+/* 结果卡浮在底部，不挤舞台 */
+.ps-done {
+  position: absolute;
+  left: var(--space-4);
+  right: var(--space-4);
+  bottom: calc(var(--space-5) + env(safe-area-inset-bottom));
+  padding: var(--space-4);
+  box-sizing: border-box;
+  text-align: center;
+}
+
+.ps-done-title {
+  font-size: var(--font-xl);
+  font-weight: 800;
+  color: var(--color-title);
+}
+
+.ps-done-sub {
+  margin-top: var(--space-1);
+  font-size: var(--font-md);
+  color: var(--color-text-2);
+}
+
+.ps-done-actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+/* 小程序 button 自带固定宽度，这里交给 flex 均分 */
+.ps-done-btn {
+  width: 0;
+  flex: 1;
+  height: 88rpx;
+  padding: 0 16rpx;
+  font-size: var(--font-md);
+}
+
+@keyframes ps-breathe {
+  0%, 100% { transform: scale(1, 1); }
+  50% { transform: scale(1.02, 0.985); }
+}
+
+@keyframes ps-purr {
+  0%, 100% { transform: scale(1.03, 0.975); }
+  50% { transform: scale(0.99, 1.02); }
+}
+
+@keyframes ps-shake {
+  0%, 100% { transform: translateX(0) rotate(0); }
+  25% { transform: translateX(-10rpx) rotate(-3deg); }
+  75% { transform: translateX(10rpx) rotate(3deg); }
+}
+
+@keyframes ps-float {
+  0% { opacity: 0; transform: translateY(0) scale(0.6); }
+  20% { opacity: 1; transform: translateY(-16rpx) scale(1); }
+  100% { opacity: 0; transform: translateY(-110rpx) scale(1.15); }
+}

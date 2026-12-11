@@ -1,0 +1,53 @@
+<!-- 撸猫：俯视趴着的猫，手指顺着毛摸，攒满「呼噜」涨亲密度 -->
+<view wx:if="{{show}}" class="ps" catchtouchmove="noop">
+  <view class="ps-top" style="padding-top: {{safeTop + 8}}px;">
+    <view class="ps-back" hover-class="tap-press" bindtap="onClose">‹ 回小屋</view>
+    <view class="ps-title ellipsis">撸撸{{name || '它'}}</view>
+    <view class="ps-back ps-ghost">‹ 回小屋</view>
+  </view>
+
+  <view class="ps-meter">
+    <text class="ps-meter-k">呼噜</text>
+    <view class="ps-track">
+      <view class="ps-fill" style="width: {{progress}}%;"></view>
+    </view>
+    <image class="ps-meter-paw {{progress >= 100 ? 'is-full' : ''}}" src="/assets/icons/paw-fill.svg" mode="aspectFit" />
+  </view>
+
+  <view
+    class="ps-stage"
+    bindtouchstart="onTouchStart"
+    bindtouchmove="onTouchMove"
+    bindtouchend="onTouchEnd"
+    bindtouchcancel="onTouchEnd"
+  >
+    <view class="ps-cushion">
+      <view class="ps-sun"></view>
+    </view>
+    <view class="ps-shadow"></view>
+    <image
+      class="ps-cat ps-cat-{{mood}} {{touching ? 'is-touching' : ''}}"
+      src="{{mood === 'happy' ? uris.happy : mood === 'grump' ? uris.grump : uris.idle}}"
+      mode="aspectFit"
+    />
+    <view wx:if="{{bubble}}" class="ps-bubble hand anim-pop">{{bubble}}</view>
+    <view
+      wx:for="{{hearts}}"
+      wx:key="id"
+      class="ps-heart"
+      style="left: {{item.x}}px; top: {{item.y}}px;"
+    >♥</view>
+  </view>
+
+  <!-- 摸满后提示只隐藏不移除：舞台高度不变，猫不会跳一下 -->
+  <view class="ps-hint hand {{finished ? 'is-hidden' : ''}}">{{hint}}</view>
+
+  <view wx:if="{{finished}}" class="ps-done paper anim-rise">
+    <view class="ps-done-title">呼噜呼噜～</view>
+    <view class="ps-done-sub">{{result && result.text ? result.text : '它舒服得眯起了眼睛'}}</view>
+    <view class="ps-done-actions">
+      <button class="btn-soft ps-done-btn" bindtap="onAgain">再摸一会儿</button>
+      <button class="btn-primary ps-done-btn" bindtap="onClose">好了</button>
+    </view>
+  </view>
+</view>

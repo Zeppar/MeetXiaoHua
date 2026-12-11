@@ -237,7 +237,7 @@ Page({
       title: copy.tips.releaseConfirmTitle,
       content: copy.tips.releaseConfirmBody,
       confirmText: '送去流浪',
-      confirmColor: '#c45a38',
+      confirmColor: '#c4403c',
       success: async (res) => {
         if (!res.confirm) return
         wx.showLoading({ title: '送它离开…', mask: true })

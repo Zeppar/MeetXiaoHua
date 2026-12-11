@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 166" fill="none" stroke="#2b2622" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+  <!-- 出门明信片的小屋一角：墙 + 地板，右边留给猫 -->
+  <rect x="0" y="0" width="540" height="166" fill="#fdebdd" stroke="none"/>
+  <rect x="0" y="118" width="540" height="48" fill="#ecd3b4" stroke="none"/>
+  <path d="M0 118 H540" stroke-width="2.6"/>
+  <path d="M60 142 h70 M210 152 h90 M400 140 h60" stroke="#c98e5e" stroke-width="2.2"/>
+  <!-- 墙上的小画框 -->
+  <rect x="40" y="26" width="62" height="50" rx="4" fill="#fffdf9"/>
+  <path d="M50 66 l14 -18 l10 10 l8 -8 l12 16 z" fill="#7cc6a4" stroke-width="2.2"/>
+  <circle cx="86" cy="40" r="5" fill="#ffd36e" stroke="none"/>
+  <!-- 绿植 -->
+  <path d="M152 118 l6 28 h28 l6 -28 z" fill="#f08a4b"/>
+  <path d="M172 118 V84" stroke="#2c7657" stroke-width="2.4"/>
+  <path d="M172 100 q-22 -6 -24 -28 q20 2 24 28z M172 92 q22 -8 22 -32 q-20 6 -22 32z M172 84 q-6 -20 4 -34 q10 16 -4 34z" fill="#7cc6a4" stroke-width="2.4"/>
+  <!-- 猫窝 -->
+  <path d="M232 124 Q236 160 300 160 Q364 160 368 124 Z" fill="#e9b88c"/>
+  <ellipse cx="300" cy="124" rx="68" ry="16" fill="#d9a86c"/>
+  <ellipse cx="300" cy="126" rx="52" ry="10" fill="#fffdf9"/>
+  <!-- 墙上的梅花印 -->
+  <g fill="#f2a7b5" stroke="none" opacity="0.7">
+    <ellipse cx="452" cy="50" rx="7" ry="6"/>
+    <circle cx="442" cy="40" r="3"/><circle cx="450" cy="36" r="3"/><circle cx="459" cy="38" r="3"/>
+    <ellipse cx="490" cy="72" rx="6" ry="5"/>
+    <circle cx="482" cy="64" r="2.6"/><circle cx="489" cy="61" r="2.6"/><circle cx="496" cy="63" r="2.6"/>
+  </g>
+</svg>

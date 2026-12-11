@@ -93,3 +93,8 @@
 .empty-wrap {
   margin-top: var(--space-5);
 }
+
+/* 「叫它回来」：只在出发前 24 小时内出现 */
+.rel-recall {
+  margin-top: 20rpx;
+}

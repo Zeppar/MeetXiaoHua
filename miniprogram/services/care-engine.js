@@ -19,7 +19,7 @@ const DECAY_PER_HOUR = {
 
 const ACTIONS = {
   pet: {
-    label: '摸头',
+    label: '撸猫',
     icon: '🤚',
     delta: { mood: 9, clean: 2, energy: -1 },
     toast: '呼噜呼噜～'
@@ -116,7 +116,7 @@ function toBars(care) {
 /** 亲密度：挂在每只猫卡上，互动慢慢涨，不随护理衰减 */
 // 小屋里的互动只涨一点；真实再遇见同一只猫涨得多（utils/encounters.js 的 ENCOUNTER_INTIMACY）
 const INTIMACY_GAIN = {
-  pet: 1,
+  pet: 2, // 撸猫要亲手把「呼噜」摸满才算一次，比点一下的喂食不便宜
   feed: 2,
   play: 2,
   sleep: 1

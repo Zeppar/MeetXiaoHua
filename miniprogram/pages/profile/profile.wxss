@@ -177,3 +177,13 @@
   font-size: var(--font-sm);
   color: var(--color-muted);
 }
+
+/* 注销入口：小字、不抢眼 */
+.danger-link {
+  margin-top: 32rpx;
+  padding: 16rpx 24rpx;
+  text-align: center;
+  font-size: 24rpx;
+  color: var(--color-text-2);
+  text-decoration: underline;
+}

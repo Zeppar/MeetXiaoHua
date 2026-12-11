@@ -285,6 +285,7 @@ Page({
     const token = ++this.recognizeToken
     this.clearRecognizeTimer()
     this.startElapsedTimer()
+    this._notSameIds = []
 
     this.setData({
       state: 'recognizing',
@@ -401,7 +402,7 @@ Page({
                 code: sticker.code || 'MATTING_FAILED',
                 message:
                   sticker.code === 'DAILY_LIMIT'
-                    ? sticker.message || '今天抠图次数用完了，明天再来吧'
+                    ? '今天的抠图次数用完了。这次可以先用原图存下，明天在猫卡里补一张贴纸'
                     : this.data.showMattingPicker
                       ? sticker.message || '本机 rembg 失败，请确认已启动 7001 服务'
                       : '抠图服务有点忙，请稍后再试',
@@ -691,6 +692,7 @@ Page({
     if (this._saving) return
     this._refinePromise = null
     this._catMatch = null
+    this._notSameIds = []
     this._breedPending = false
     this._breedSlow = false
     this._breedTask = null
@@ -724,6 +726,7 @@ Page({
       return
     }
     const token = ++this.recognizeToken
+    this._notSameIds = []
     this._breedPending = false
     this._notCat = false
     track('matting_use_original', { code: this.data.failCode || '' })
@@ -733,7 +736,7 @@ Page({
       result: {
         breed: '待识别',
         confidence: 0,
-        hint: '先用原图存下，抠图服务空了可以重拍一张',
+        hint: '先用原图存下，之后可以在猫卡里补一张贴纸',
         mattingFailed: true,
         cutoutPath: tempPath,
         originalPath: tempPath,
@@ -889,8 +892,12 @@ Page({
     if (!this._saving) this.setData({ catMatches: [] })
   },
 
+  /** 「添加新猫」= 对弹出来的每个候选都说了「不是它」：记在新猫卡上，以后不再把这一对混着问 */
   onAddNewCat() {
-    if (!this._saving) this.setData({ catMatches: [], showNoteModal: true, note: '' })
+    if (this._saving) return
+    this._notSameIds = (this.data.catMatches || []).map((match) => match.id).filter(Boolean)
+    if (this._notSameIds.length) track('reid_not_same', { count: this._notSameIds.length })
+    this.setData({ catMatches: [], showNoteModal: true, note: '' })
   },
 
   async onSaveCatMemory(e) {
@@ -1107,6 +1114,7 @@ Page({
         geo: this.data.geo,
         photoIdentity: this._catMatch && this._catMatch.identity,
         fromAlbum: !!this._fromAlbum,
+        notSameAs: this._notSameIds || [],
         coat
       })
       wx.hideLoading()

@@ -484,7 +484,7 @@
   width: 100rpx;
   height: 100rpx;
   flex-shrink: 0;
-  background: #f7f0e5;
+  background: var(--color-bg-deep);
   border-radius: 12rpx;
 }
 

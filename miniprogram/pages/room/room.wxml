@@ -482,5 +482,18 @@ module.exports = { km: km, clean: clean };
     </view>
   </view>
 
+  <!-- 撸猫：点「撸猫」打开，摸满呼噜才涨亲密度 -->
+  <pet-scene
+    show="{{petScene.show}}"
+    coat="{{petScene.coat}}"
+    name="{{petScene.name}}"
+    seed="{{petScene.cardId}}"
+    result="{{petScene.result}}"
+    safe-top="{{statusBar}}"
+    bind:complete="onPetComplete"
+    bind:again="onPetAgain"
+    bind:close="onPetClose"
+  />
+
   <cat-loading show="{{pageLoading}}" text="{{loadingText}}" />
 </view>

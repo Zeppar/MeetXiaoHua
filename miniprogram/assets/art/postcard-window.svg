@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 166" fill="none" stroke="#2b2622" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+  <!-- 出门明信片的窗台：暖融融的太阳，右边留给猫 -->
+  <rect x="0" y="0" width="540" height="166" fill="#fdebdd" stroke="none"/>
+  <!-- 窗 -->
+  <rect x="36" y="14" width="250" height="116" rx="8" fill="#d9a86c"/>
+  <rect x="48" y="26" width="226" height="92" rx="4" fill="#cfe3f7"/>
+  <circle cx="222" cy="56" r="17" fill="#ffd36e" stroke="none"/>
+  <path d="M74 98 q10 -16 26 -8 q12 -12 28 0 q14 0 14 10 h-72 q-6 -2 4 -2z" fill="#fffdf9" stroke="none"/>
+  <path d="M161 26 V118 M48 72 H274" stroke-width="3.2"/>
+  <path d="M48 26 q22 44 2 92" fill="#f2a7b5" stroke-width="2.6"/>
+  <path d="M274 26 q-22 44 -2 92" fill="#f2a7b5" stroke-width="2.6"/>
+  <!-- 窗台 -->
+  <rect x="0" y="130" width="540" height="36" fill="#ecd3b4" stroke="none"/>
+  <path d="M0 130 H540" stroke-width="2.6"/>
+  <path d="M80 148 h80 M330 150 h70" stroke="#c98e5e" stroke-width="2.2"/>
+  <!-- 落在窗台上的光 -->
+  <path d="M300 130 L392 130 L452 166 L330 166 Z" fill="#fff3c4" stroke="none" opacity="0.75"/>
+</svg>

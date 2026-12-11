@@ -263,22 +263,47 @@ function distanceKm(a, b) {
  * 特征相似度的门槛随距离变化，排序时近处的猫略微靠前。
  */
 function pickMatches(candidates, geo) {
-  return (candidates || [])
-    .map((match) => {
-      if (match.exact) return match
-      const km = distanceKm(geo, match.geo)
-      const near = km >= 0 && km <= REID.NEAR_KM
-      const far = km > REID.FAR_KM
-      if (match.embed) {
-        const threshold = near ? REID.NEAR_THRESHOLD : far ? REID.FAR_THRESHOLD : REID.THRESHOLD
-        if (match.score < threshold) return null
-      }
-      const rank = match.score + (near ? REID.GEO_BONUS : far ? -REID.GEO_BONUS : 0)
-      return { ...match, rank, near }
-    })
-    .filter(Boolean)
+  const scored = (candidates || []).map((match) => {
+    if (match.exact) return { ...match, pass: true }
+    const km = distanceKm(geo, match.geo)
+    const near = km >= 0 && km <= REID.NEAR_KM
+    const far = km > REID.FAR_KM
+    const threshold = near ? REID.NEAR_THRESHOLD : far ? REID.FAR_THRESHOLD : REID.THRESHOLD
+    const rank = match.score + (near ? REID.GEO_BONUS : far ? -REID.GEO_BONUS : 0)
+    return { ...match, rank, near, pass: !match.embed || match.score >= threshold }
+  })
+  const keep = {}
+  scored.forEach((m) => { if (m.pass) keep[m.id] = true })
+  applyKnownLookalikes(scored, keep)
+  return scored
+    .filter((m) => keep[m.id])
     .sort((a, b) => (b.rank || b.score) - (a.rank || a.score))
     .slice(0, 3)
+    .map(({ pass, notSameAs, ...match }) => match)
+}
+
+/**
+ * 用户以前说过「不是同一只」的一对猫（新猫卡的 notSameAs 里记着当时被否掉的候选）：
+ * - 这次明显更像其中一只：只留那只，不再拿另一只来问
+ * - 两只差不多像：一起给（哪怕其中一只没到门槛），让用户自己挑
+ */
+function applyKnownLookalikes(scored, keep) {
+  const knows = (a, b) => (a.notSameAs || []).indexOf(b.id) >= 0
+  for (let i = 0; i < scored.length; i++) {
+    for (let j = i + 1; j < scored.length; j++) {
+      const a = scored[i]
+      const b = scored[j]
+      if (a.exact || b.exact || !(a.pass || b.pass) || !(knows(a, b) || knows(b, a))) continue
+      const hi = a.rank >= b.rank ? a : b
+      const lo = hi === a ? b : a
+      if (hi.rank - lo.rank >= REID.LOOKALIKE_MARGIN) {
+        if (hi.pass) delete keep[lo.id]
+      } else {
+        keep[hi.id] = true
+        keep[lo.id] = true
+      }
+    }
+  }
 }
 
 /** 所有够格的候选（不截断、不看位置）；最后由 pickMatches 定 */
@@ -296,7 +321,14 @@ function rankMatches(identity, cards, legacy = {}) {
       if (match && (!best || match.score > best.score)) best = match
     }
     if (best) {
-      matches.push({ ...best, id: card._id, name: cardDisplayName(card), image: pickCardImage(card), geo: card.geo || null })
+      matches.push({
+        ...best,
+        id: card._id,
+        name: cardDisplayName(card),
+        image: pickCardImage(card),
+        geo: card.geo || null,
+        notSameAs: Array.isArray(card.notSameAs) ? card.notSameAs : []
+      })
     }
   }
   return matches.sort((a, b) => b.score - a.score)

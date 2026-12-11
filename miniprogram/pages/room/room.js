@@ -149,6 +149,7 @@ Page({
     /** true：用户主动切到照顾面板，暂时不让明信片 / 来访占底部 */
     careFocus: false,
     ringActions: ACTION_LIST,
+    petScene: { show: false, cardId: '', name: '', coat: null, result: null },
     catX: 38,
     catY: 52,
     catFacingLeft: false,
@@ -918,25 +919,84 @@ Page({
     const action = e.currentTarget.dataset.action
     if (!action) return
     const cardId = this.data.careCardId || this.data.displayCardId
+    // 撸猫不是点一下就算：进场景亲手摸满「呼噜」才涨亲密度
+    if (action === 'pet') return this.openPetScene(cardId)
     try {
-      const res = await api.careCat({ action, cardId })
-      const careBars = res.careBars || toBars(res.care)
-      const bond = res.intimacy || intimacyView(res.intimacyPatch)
-      const patch = {
-        careBars,
-        careHint: careHintFromBars(careBars),
-        showRing: false
-      }
-      // 只在护理的是当前画面焦点猫时更新头顶亲密度文案
-      if (bond && bond.text && (!cardId || cardId === this.data.displayCardId)) {
-        patch.intimacyText = bond.text
-        patch.intimacyValue = bond.value
-      }
-      this.setData(patch)
+      const res = await this._careCat(action, cardId)
       if (res.toast) wx.showToast({ title: res.toast, icon: 'none' })
     } catch (err) {
       wx.showToast({ title: (err && err.message) || '稍后再试', icon: 'none' })
     }
+  },
+
+  /** 照顾一下并把结果刷到面板上 */
+  async _careCat(action, cardId) {
+    const res = await api.careCat({ action, cardId })
+    const careBars = res.careBars || toBars(res.care)
+    const bond = res.intimacy || intimacyView(res.intimacyPatch)
+    const patch = {
+      careBars,
+      careHint: careHintFromBars(careBars),
+      showRing: false
+    }
+    // 只在护理的是当前画面焦点猫时更新头顶亲密度文案
+    if (bond && bond.text && (!cardId || cardId === this.data.displayCardId)) {
+      patch.intimacyText = bond.text
+      patch.intimacyValue = bond.value
+    }
+    this.setData(patch)
+    return res
+  },
+
+  // ---------- 撸猫 ----------
+
+  openPetScene(cardId) {
+    if (!cardId) return
+    if (this.data.outingCardId && cardId === this.data.outingCardId) {
+      wx.showToast({ title: outingCopy.outTap, icon: 'none' })
+      return
+    }
+    const main = this._displaySrc && this._displaySrc._id === cardId ? this._displaySrc : null
+    const card = main || (this._mateSrc || {})[cardId] || {}
+    this.setData({
+      showRing: false,
+      petScene: {
+        show: true,
+        cardId,
+        name: cache.getCardName(cardId, card.name || ''),
+        coat: card.coat || null,
+        result: null
+      }
+    })
+    track('pet_open', {})
+  },
+
+  /** 摸满了：这时才真的记一次「撸猫」（亲密度每天有上限，摸再多次也不会刷爆） */
+  async onPetComplete(e) {
+    const cardId = this.data.petScene.cardId
+    if (!cardId) return
+    let text = ''
+    let gained = 0
+    try {
+      const res = await this._careCat('pet', cardId)
+      gained = Number(res.intimacyGained) || 0
+      const value = res.intimacy && res.intimacy.value
+      text = gained > 0 ? `亲密度 +${gained}` : value >= 100 ? '你们已经是最亲的了' : '今天已经亲够啦，明天再来涨亲密度'
+    } catch (err) {
+      text = (err && err.message) || '这次没记上，稍后再试'
+    }
+    if (this.data.petScene.show && this.data.petScene.cardId === cardId) {
+      this.setData({ 'petScene.result': { text } })
+    }
+    track('pet_done', { gained, grumps: (e && e.detail && e.detail.grumps) || 0 })
+  },
+
+  onPetAgain() {
+    this.setData({ 'petScene.result': null })
+  },
+
+  onPetClose() {
+    this.setData({ 'petScene.show': false })
   },
 
   onCloseVisitorMenu() {

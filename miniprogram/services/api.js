@@ -28,6 +28,8 @@ function pickGeo(cloudGeo, localGeo) {
 }
 
 let useCloud = false
+/** 正在往云端送的本机卡 / 记忆 id：补传时跳过，免得同一条同时送两次 */
+const _pushing = {}
 
 function setCloudEnabled(enabled) {
   useCloud = !!enabled
@@ -112,8 +114,45 @@ async function login() {
 
 async function getProfile() {
   const res = await withFallback('getProfile', () => local.getProfile())
+  // 还没传上云的开关等设置：以本机为准显示，免得刚关掉的「来访」看起来又开了
+  if (res.user && useCloud) {
+    try {
+      const { keys, user } = local.listPendingSync().profile
+      const mine = pendingProfilePayload(keys, user)
+      Object.keys(mine).forEach((k) => {
+        res.user[k] = k === 'settings' ? { ...(res.user.settings || {}), ...mine.settings } : mine[k]
+      })
+    } catch (e) {
+      /* ignore */
+    }
+  }
   if (res.user) cache.cacheUser(res.user)
   return res
+}
+
+/** 这次改了资料里的哪些项；开关拆到每一项（settings.allowVisitors） */
+function profileKeysOf(payload) {
+  const keys = []
+  Object.keys(payload || {}).forEach((k) => {
+    if (k !== 'settings') keys.push(k)
+    else Object.keys(payload.settings || {}).forEach((sk) => keys.push('settings.' + sk))
+  })
+  return keys
+}
+
+/** 把待同步的资料项从本机用户记录里取出来，拼成 updateProfile 的参数 */
+function pendingProfilePayload(keys, user) {
+  const payload = {}
+  ;(keys || []).forEach((k) => {
+    if (k.indexOf('settings.') === 0) {
+      const sk = k.slice(9)
+      const value = user.settings && user.settings[sk]
+      if (typeof value === 'boolean') payload.settings = { ...(payload.settings || {}), [sk]: value }
+    } else if (user[k] !== undefined && user[k] !== null) {
+      payload[k] = user[k]
+    }
+  })
+  return payload
 }
 
 async function updateProfile(payload) {
@@ -124,23 +163,36 @@ async function updateProfile(payload) {
     try {
       const cloudRes = await callCloud('updateProfile', payload || {})
       if (cloudRes && cloudRes.user) res = cloudRes
+      local.clearProfilePending(profileKeysOf(payload))
     } catch (e) {
       console.warn('[api] cloud updateProfile fail, keep local', e)
+      // 开关、背景这些没传上去的先记下，之后补传（「关闭来访」没生效是隐私问题）
+      if (isRetryable(e)) local.markProfilePending(profileKeysOf(payload))
     }
+  } else {
+    local.markProfilePending(profileKeysOf(payload))
   }
   if (res.user) cache.cacheUser(res.user)
   return res
 }
 
+const ROOM_KEYS = ['displayCardId', 'roomMateIds']
+
 async function syncRoomProfile(user) {
-  if (!user || !useCloud) return
+  if (!user) return
+  if (!useCloud) {
+    local.markProfilePending(ROOM_KEYS)
+    return
+  }
   try {
     await callCloud('updateProfile', {
       displayCardId: user.displayCardId || '',
       roomMateIds: Array.isArray(user.roomMateIds) ? user.roomMateIds : []
     })
+    local.clearProfilePending(ROOM_KEYS)
   } catch (e) {
     console.warn('[api] sync room profile fail, keep local', e)
+    if (isRetryable(e)) local.markProfilePending(ROOM_KEYS)
   }
 }
 
@@ -288,8 +340,16 @@ function mergeCardLists(cloudCards, localCards) {
   // 本地已放生的卡：云端放生失败时云上还在，不能让它「回来」
   const released = {}
   try {
-    local.releasedCardIds().forEach((id) => {
-      released[id] = true
+    const inCloud = {}
+    ;(cloudCards || []).forEach((c) => {
+      if (c && c._id) inCloud[c._id] = true
+    })
+    local.releasedEntries().forEach((r) => {
+      // 云端确认送走过（记录是云端的 id）、现在卡又在云端图鉴里：是在别的手机上叫回来了
+      const recalledElsewhere = inCloud[r.cardId] && String(r._id).indexOf('rel_') !== 0 &&
+        Date.now() - r.releasedAt > 60 * 1000
+      if (recalledElsewhere) local.recallReleased(r._id, { viaCloud: true }).catch(() => {})
+      else released[r.cardId] = true
     })
   } catch (e) {
     /* ignore */
@@ -348,6 +408,8 @@ function mergeCardLists(cloudCards, localCards) {
       ...mergeEncounterFields(c, localCard),
       intimacy: Math.max(Number(c.intimacy) || 0, Number(localCard.intimacy) || 0),
       coat: c.coat || localCard.coat || null,
+      // 「不是它」的纠正：云端还没同步到时保留本地的
+      notSameAs: (c.notSameAs && c.notSameAs.length ? c.notSameAs : localCard.notSameAs) || [],
       // 纪念相关字段：云端还没同步到时保留本地的
       fromAlbum: !!(c.fromAlbum || localCard.fromAlbum),
       memorial: c.memorial !== undefined ? !!c.memorial : !!localCard.memorial,
@@ -355,6 +417,12 @@ function mergeCardLists(cloudCards, localCards) {
       metAt: Number(c.metAt) || Number(localCard.metAt) || 0,
       geo: pickGeo(c.geo, localCard.geo)
     }
+    // 还没同步上云的修改以本机为准，等补传成功后再以云端为准
+    const pendingKeys = local.pendingKeysOf(localCard)
+    pendingKeys.forEach((k) => {
+      if (localCard[k] !== undefined) map[c._id][k] = localCard[k]
+    })
+    if (pendingKeys.length) map[c._id].pendingSync = pendingKeys
   })
   return Object.keys(map)
     .map((id) => {
@@ -367,6 +435,87 @@ function mergeCardLists(cloudCards, localCards) {
 
 let _repairTried = false
 
+/** 一页 100 张，最多翻 30 页（3000 只猫）；翻页中途失败就当作不完整，只用拿到的部分 */
+const CLOUD_PAGE = 100
+const CLOUD_MAX_PAGES = 30
+
+/**
+ * 从云端取图鉴。没指定 limit 时把所有页取全，返回 complete 表示「云端就这些了」。
+ * 旧版云函数不返回 hasMore：不足一页当作取全，满一页当作可能被截断。
+ */
+async function fetchCloudCards(payload) {
+  const wantAll = !(payload && payload.limit)
+  const first = await callCloud('listCards', payload)
+  if (!first || !Array.isArray(first.cards)) return { cards: [], complete: false }
+  const cards = first.cards.slice()
+  if (!wantAll) return { cards, complete: false }
+  let hasMore = first.hasMore === undefined ? null : !!first.hasMore
+  if (hasMore === null) return { cards, complete: cards.length < CLOUD_PAGE }
+  let complete = true
+  for (let page = 1; hasMore && page < CLOUD_MAX_PAGES; page++) {
+    try {
+      const next = await callCloud('listCards', { ...payload, limit: CLOUD_PAGE, offset: page * CLOUD_PAGE })
+      const more = (next && next.cards) || []
+      cards.push(...more)
+      hasMore = !!(next && next.hasMore) && more.length > 0
+    } catch (e) {
+      console.warn('[api] cloud listCards page fail', page, e)
+      complete = false
+      break
+    }
+  }
+  if (hasMore) complete = false
+  return { cards, complete }
+}
+
+/** 一次最多核对几张，免得老设备第一次同步时卡住 */
+const GONE_CHECK_BATCH = 10
+
+/**
+ * 本机有、云端完整列表里却没有的云端卡：多半是在另一台设备上删掉或送去流浪了。
+ * 逐张再向云端确认一次（getCard），确实没有才从本机清掉，连同它的记忆和出门记录。
+ * 只在本机建、还没传上云的卡（card_ 开头）和调试卡不碰。返回被清掉的 id。
+ */
+async function dropCardsGoneFromCloud(cloudCards, localCards) {
+  const inCloud = {}
+  cloudCards.forEach((c) => {
+    if (!c) return
+    if (c._id) inCloud[c._id] = true
+    if (c.clientId) inCloud[c.clientId] = true
+  })
+  const suspects = (localCards || [])
+    .map((c) => (c && c._id) || '')
+    .filter((id) => id && !inCloud[id] && !/^(card_|debug_)/.test(id))
+    .slice(0, GONE_CHECK_BATCH)
+  if (!suspects.length) return []
+  const checked = await Promise.all(
+    suspects.map((id) =>
+      callCloud('getCard', { cardId: id })
+        // 只认云端明说的 gone；查询出错、旧版云函数都不算
+        .then((res) => (res && !res.card && res.gone === true ? id : ''))
+        .catch(() => '')
+    )
+  )
+  const gone = checked.filter(Boolean)
+  let roomChanged = false
+  for (const id of gone) {
+    try {
+      const res = await local.deleteCard(id, { viaCloud: true })
+      if (res && res.user) {
+        cache.cacheUser(res.user)
+        roomChanged = true
+      }
+      const card = (res && res.card) || {}
+      removeLocalFiles([card.cutoutPath, card.originalPath, ...((res && res.memories) || []).map((m) => m.imagePath)])
+    } catch (e) {
+      console.warn('[api] drop card gone from cloud fail', id, e)
+    }
+  }
+  if (roomChanged) lastCloudRoom = null
+  if (gone.length) console.info('[api] dropped cards deleted elsewhere', gone.length)
+  return gone
+}
+
 async function listCards(payload = {}) {
   const breed = payload && payload.breed
   const filterByBreed = breed && breed !== '全部'
@@ -374,7 +523,7 @@ async function listCards(payload = {}) {
     // 本地与云并行，避免「先本地再干等云函数」
     const localPromise = local.listCards(payload)
     const cloudPromise = useCloud
-      ? callCloud('listCards', payload || {}).catch((e) => {
+      ? fetchCloudCards(payload || {}).catch((e) => {
           console.warn('[api] cloud listCards fail, use local', e)
           return null
         })
@@ -382,6 +531,8 @@ async function listCards(payload = {}) {
 
     const [localRes, cloudRes] = await Promise.all([localPromise, cloudPromise])
     let cloudCards = cloudRes && Array.isArray(cloudRes.cards) ? cloudRes.cards : null
+    // 云端这次给的是完整图鉴（没筛品种、没限条数、没被截断）才能据此判断「云端没有这张卡了」
+    const cloudComplete = !!(cloudRes && cloudRes.complete && !filterByBreed)
 
     // 孤儿修复只试一次（会话内），避免每次进图鉴都扫库
     if (
@@ -408,19 +559,258 @@ async function listCards(payload = {}) {
       }
     }
 
+    let localCards = localRes.cards || []
+    if (cloudCards != null && cloudComplete) {
+      const gone = await dropCardsGoneFromCloud(cloudCards, localCards)
+      if (gone.length) localCards = localCards.filter((c) => gone.indexOf(c._id) < 0)
+    }
     const cards =
       cloudCards == null
-        ? localRes.cards || []
-        : mergeCardLists(cloudCards, localRes.cards || [])
+        ? localCards
+        : mergeCardLists(cloudCards, localCards)
     const filtered = (
       filterByBreed ? cards.filter((c) => c.breed === breed) : cards
     ).map((c) => sanitizeCardMedia(applyLegacyPendingBreed(c)))
     if (!filterByBreed) cache.cacheCards(filtered)
+    // 云端通了：顺手把之前没传上去的补传（后台跑，不挡这次列表）
+    if (cloudCards != null) syncPending().catch(() => {})
     return { cards: filtered, fromCache: false }
   } catch (e) {
     const cards = cache.getCachedCards() || []
     return { cards: filterByBreed ? cards.filter((c) => c.breed === breed) : cards, fromCache: true }
   }
+}
+
+/* ---------------- 待同步补传 ----------------
+ * 双写约定是「云端失败保留本地」。保留下来的东西不能永远只在这台手机上：
+ * 换手机、重装、清缓存就没了，别人也看不到最新状态。这里把它们补传上去：
+ *   1. 整张没上云的卡（card_ 开头）      2. 建了卡但图没传上去的
+ *   3. 没传上去的字段修改（名字、备注…） 4. 没传上去的记忆、没删成的记忆
+ *   5. 用户资料（开关、小屋布置、家具摆放）
+ * 每次只处理一小批，失败的下次再试；云端明确拒绝的不再重试。
+ */
+const SYNC_MIN_GAP_MS = 60 * 1000
+const SYNC_CARD_BATCH = 3
+const SYNC_MEMORY_BATCH = 10
+/** 刚建的卡 / 记忆正在走正常的双写，补传别抢 */
+const SYNC_MIN_AGE_MS = 15 * 1000
+let _syncing = null
+let _lastSyncAt = 0
+/** 这次运行里传不上去的图（文件不在了等）：本次会话不再试 */
+const _syncSkip = {}
+
+function hasPendingSync(p) {
+  return !!(
+    p.localCards.length || p.patches.length || p.imageless.some((c) => !_syncSkip[c._id]) ||
+    p.memories.length || p.deletedMemories.length || p.profile.keys.length
+  )
+}
+
+function syncPending({ force = false } = {}) {
+  if (!useCloud) return Promise.resolve({ skipped: true })
+  if (_syncing) return _syncing
+  if (!force && Date.now() - _lastSyncAt < SYNC_MIN_GAP_MS) return Promise.resolve({ skipped: true })
+  let pending
+  try {
+    pending = local.listPendingSync()
+  } catch (e) {
+    return Promise.resolve({ skipped: true })
+  }
+  if (!hasPendingSync(pending)) return Promise.resolve({ skipped: true, nothing: true })
+  _lastSyncAt = Date.now()
+  _syncing = runPendingSync()
+    .catch((e) => {
+      console.warn('[api] syncPending fail', e)
+      return { error: true }
+    })
+    .then((done) => {
+      _syncing = null
+      return done
+    })
+  return _syncing
+}
+
+/** 本机能读到的图：用户目录下的文件，或者已经是云端 fileID */
+function isUploadablePath(path) {
+  const src = String(path || '')
+  if (!src) return false
+  if (src.indexOf('cloud://') === 0) return true
+  const root = (wx.env && wx.env.USER_DATA_PATH) || ''
+  return !!root && src.indexOf(root) === 0
+}
+
+async function runPendingSync() {
+  const done = { cards: 0, images: 0, patches: 0, memories: 0, memoriesDeleted: 0, profile: 0 }
+  const fresh = (item) => Date.now() - (Number(item.createdAt) || 0) < SYNC_MIN_AGE_MS
+  let pending = local.listPendingSync()
+
+  // 1. 整张没上云的卡
+  const pushedIds = []
+  for (const card of pending.localCards.filter((c) => !_pushing[c._id] && !fresh(c)).slice(0, SYNC_CARD_BATCH)) {
+    _pushing[card._id] = true
+    try {
+      // 云端建卡不收纪念 / 相遇日期：先记成待同步，建好后随字段补传一起上去
+      const later = ['memorial', 'metAt'].filter((k) => card[k])
+      if (later.length) local.markCardPending(card._id, later)
+      const pushed = await sendCardToCloud(card._id, {
+        ...card,
+        photoIdentity: (card.photoIdentities || [])[0] || null
+      })
+      if (pushed && pushed.card) {
+        done.cards++
+        pushedIds.push(pushed.card._id)
+      }
+    } catch (e) {
+      console.warn('[api] sync local card fail', card._id, e)
+      if (isRetryable(e)) break
+    } finally {
+      delete _pushing[card._id]
+    }
+  }
+  if (pushedIds.length) {
+    // 小屋里住着刚上云的猫：把换过 id 的名单告诉云端
+    try {
+      const { user } = await local.getProfile()
+      const roomIds = [user && user.displayCardId, ...((user && user.roomMateIds) || [])]
+      if (pushedIds.some((id) => roomIds.indexOf(id) >= 0)) local.markProfilePending(ROOM_KEYS)
+    } catch (e) {
+      /* ignore */
+    }
+    pending = local.listPendingSync()
+  }
+
+  // 2. 云端有卡、图却没传上去：别的手机上看是空白
+  for (const card of pending.imageless.filter((c) => !_syncSkip[c._id]).slice(0, SYNC_CARD_BATCH)) {
+    try {
+      const [cut, orig] = await Promise.all([
+        isUploadablePath(card.cutoutPath) ? uploadLocalImageToCloud(card.cutoutPath, 'cards/cutout') : '',
+        isUploadablePath(card.originalPath) ? uploadLocalImageToCloud(card.originalPath, 'cards/original') : ''
+      ])
+      if (!cut && !orig) {
+        _syncSkip[card._id] = true
+        continue
+      }
+      const patch = {}
+      if (cut) Object.assign(patch, { cutoutFileId: cut, cutoutPath: cut })
+      if (orig) Object.assign(patch, { originalFileId: orig, originalPath: orig })
+      const cloudRes = await callCloud('updateCard', { cardId: card._id, patch })
+      if (cloudRes && cloudRes.card) {
+        await local.mirrorCloudCard(cloudRes.card, { cutoutPath: card.cutoutPath, originalPath: card.originalPath })
+        done.images++
+      }
+    } catch (e) {
+      console.warn('[api] sync card image fail', card._id, e)
+      _syncSkip[card._id] = true
+    }
+  }
+
+  // 3. 没传上去的字段修改
+  for (const { card, keys } of pending.patches) {
+    const patch = {}
+    keys.forEach((k) => {
+      if (card[k] !== undefined) patch[k] = card[k]
+    })
+    // 云端的 path 字段跟着 fileID 走，别的手机才显示得出来
+    if (patch.cutoutFileId) patch.cutoutPath = patch.cutoutFileId
+    if (patch.originalFileId) patch.originalPath = patch.originalFileId
+    try {
+      const cloudRes = await callCloud('updateCard', { cardId: card._id, patch })
+      local.clearCardPending(card._id, keys)
+      if (cloudRes && cloudRes.card) {
+        await local.mirrorCloudCard(cloudRes.card, { cutoutPath: card.cutoutPath, originalPath: card.originalPath })
+      }
+      done.patches++
+    } catch (e) {
+      console.warn('[api] sync card patch fail', card._id, e)
+      // 云端不收（内容不合适、卡已不在）：放弃这次修改，之后以云端为准
+      if (!isRetryable(e)) local.clearCardPending(card._id, keys)
+      else break
+    }
+  }
+
+  // 4. 没传上去的记忆
+  const cloudMemoriesOf = {}
+  for (const m of pending.memories.filter((x) => !_pushing[x._id] && !fresh(x)).slice(0, SYNC_MEMORY_BATCH)) {
+    _pushing[m._id] = true
+    try {
+      if (!cloudMemoriesOf[m.cardId]) {
+        const listed = await callCloud('listMemories', { cardId: m.cardId })
+        cloudMemoriesOf[m.cardId] = ((listed && listed.memories) || []).slice()
+      }
+      // 上次其实传成功了、只是回包丢了：认回那一条，不再新建
+      const pool = cloudMemoriesOf[m.cardId]
+      const twinAt = pool.findIndex((c) => c && (c.clientId
+        ? c.clientId === m._id
+        : (c.text || '') === (m.text || '') && !!c.encounter === !!m.encounter &&
+          Math.abs((c.createdAt || 0) - (m.createdAt || 0)) < 2 * 60 * 1000))
+      let cloudMemory = twinAt >= 0 ? pool.splice(twinAt, 1)[0] : null
+      if (!cloudMemory) {
+        const res = await callCloud('createMemory', {
+          cardId: m.cardId,
+          text: m.text || '',
+          encounter: !!m.encounter,
+          happenedAt: m.happenedAt || 0,
+          imagePath: '',
+          imageFileId: m.imageFileId ||
+            (isUploadablePath(m.imagePath) ? await uploadLocalImageToCloud(m.imagePath, 'memories/photos') : ''),
+          photoIdentity: m.photoIdentity || null,
+          clientId: m._id,
+          clientCreatedAt: m.createdAt || 0
+        })
+        cloudMemory = res && res.memory
+      }
+      if (cloudMemory && cloudMemory._id) {
+        await local.rekeyMemory(m._id, cloudMemory)
+        done.memories++
+      }
+    } catch (e) {
+      console.warn('[api] sync memory fail', m._id, e)
+      if (isRetryable(e)) break
+    } finally {
+      delete _pushing[m._id]
+    }
+  }
+  for (const id of pending.deletedMemories.slice(0, SYNC_MEMORY_BATCH)) {
+    try {
+      await callCloud('deleteMemory', { memoryId: id })
+      local.clearMemoryDeleted(id)
+      done.memoriesDeleted++
+    } catch (e) {
+      if (!isRetryable(e)) local.clearMemoryDeleted(id)
+      else break
+    }
+  }
+
+  // 5. 用户资料：开关、小屋布置、家具摆放
+  const profile = local.listPendingSync().profile
+  if (profile.keys.length) {
+    const user = profile.user || {}
+    // 小屋里还有没上云的猫：名单先不传，等它上云换了 id 再说
+    const roomIds = [user.displayCardId, ...(user.roomMateIds || [])].filter(Boolean)
+    const holdRoom = roomIds.some((id) => String(id).indexOf('card_') === 0)
+    const sending = profile.keys.filter((k) => !(holdRoom && ROOM_KEYS.indexOf(k) >= 0))
+    const payload = pendingProfilePayload(sending, user)
+    if (Object.keys(payload).length) {
+      try {
+        await callCloud('updateProfile', payload)
+        local.clearProfilePending(sending)
+        done.profile = sending.length
+      } catch (e) {
+        console.warn('[api] sync profile fail', e)
+        if (!isRetryable(e)) local.clearProfilePending(sending)
+      }
+    } else if (sending.length) {
+      // 本机已经没有对应的值可传了：别一直挂着
+      local.clearProfilePending(sending)
+    }
+  }
+
+  const changed = done.cards + done.images + done.patches + done.memories + done.memoriesDeleted
+  if (changed) {
+    console.info('[api] synced pending', done)
+    await refreshCardCache()
+  }
+  return done
 }
 
 async function repairOrphanCards() {
@@ -496,6 +886,72 @@ async function uploadLocalImageToCloud(filePath, folder) {
   })
 }
 
+/**
+ * 把一张只在本机的卡（card_ 开头）送上云：传图 → 云端建卡 → 本机换成云端 id 并镜像。
+ * 建卡时和之后补传都走这里；云端按 clientId 去重，重试不会建出两张。
+ * 成功返回 { card }，云端没返回卡时返回 null；网络等异常向上抛。
+ */
+async function sendCardToCloud(localCardId, localPayload) {
+  let pushed = null
+  // 上次图已经传上去、只是建卡没成：直接用那次的 fileID，不重复传
+  const [cutoutFileId, originalFileId] = await Promise.all([
+    localPayload.cutoutFileId || uploadLocalImageToCloud(localPayload.cutoutPath, 'cards/cutout'),
+    localPayload.originalFileId || uploadLocalImageToCloud(localPayload.originalPath, 'cards/original')
+  ])
+  let cloudRes
+  try {
+    cloudRes = await callCloud('createCard', {
+      ...localPayload,
+      clientId: localCardId || '',
+      cutoutFileId: cutoutFileId || '',
+      originalFileId: originalFileId || '',
+      // 云端 path 字段尽量存 fileID，便于纯云端展示
+      cutoutPath: cutoutFileId || localPayload.cutoutPath || '',
+      originalPath: originalFileId || localPayload.originalPath || ''
+    })
+  } catch (e) {
+    if (cutoutFileId || originalFileId) {
+      await local.updateCard(localCardId, { cutoutFileId, originalFileId }).catch(() => {})
+    }
+    throw e
+  }
+  if (cloudRes && cloudRes.card && cloudRes.card._id) {
+    try {
+      // 先换 id（连带记忆/审核/小屋引用），再用云端字段覆盖本地镜像
+      local.rekeyCard(localCardId, cloudRes.card._id)
+      // 本地仍是临时链时不要写入镜像，改用云 fileID
+      const localCut =
+        localPayload.cutoutPath && !isEphemeralPath(localPayload.cutoutPath)
+          ? localPayload.cutoutPath
+          : ''
+      const localOrig =
+        localPayload.originalPath && !isEphemeralPath(localPayload.originalPath)
+          ? localPayload.originalPath
+          : ''
+      const mirrored = await local.mirrorCloudCard(cloudRes.card, {
+        cutoutPath: localCut || cutoutFileId || '',
+        originalPath: localOrig || originalFileId || ''
+      })
+      pushed = { ...cloudRes, card: (mirrored && mirrored.card) || cloudRes.card }
+      const res = pushed
+      if (res.card.breedReviewStatus === 'pending' || res.card.pendingBreed) {
+        local.upsertBreedReview({
+          _id: res.card.breedReviewId || '',
+          cardId: res.card._id,
+          fromBreed: res.card.breed || '',
+          toBreed: res.card.pendingBreed || '',
+          recognizedBreed: res.card.recognizedBreed || '',
+          status: 'pending',
+          createdAt: res.card.createdAt || Date.now()
+        })
+      }
+    } catch (e) {
+      console.warn('[api] mirrorCloudCard fail', e)
+    }
+  }
+  return pushed
+}
+
 async function createCard(payload) {
   // 定位可选：没有坐标也能保存，足迹页「未标注地点」里可以之后补
   let nextGeo = normalizeGeo(payload && payload.geo)
@@ -529,56 +985,15 @@ async function createCard(payload) {
   let res = await local.createCard(localPayload)
   const localCardId = res && res.card && res.card._id
   if (useCloud) {
+    _pushing[localCardId] = true
     try {
-      const [cutoutFileId, originalFileId] = await Promise.all([
-        uploadLocalImageToCloud(localPayload.cutoutPath, 'cards/cutout'),
-        uploadLocalImageToCloud(localPayload.originalPath, 'cards/original')
-      ])
-      const cloudRes = await callCloud('createCard', {
-        ...localPayload,
-        clientId: localCardId || '',
-        cutoutFileId: cutoutFileId || localPayload.cutoutFileId || '',
-        originalFileId: originalFileId || localPayload.originalFileId || '',
-        // 云端 path 字段尽量存 fileID，便于纯云端展示
-        cutoutPath: cutoutFileId || localPayload.cutoutPath || '',
-        originalPath: originalFileId || localPayload.originalPath || ''
-      })
-      if (cloudRes && cloudRes.card && cloudRes.card._id) {
-        try {
-          // 先换 id（连带记忆/审核/小屋引用），再用云端字段覆盖本地镜像
-          local.rekeyCard(localCardId, cloudRes.card._id)
-          // 本地仍是临时链时不要写入镜像，改用云 fileID
-          const localCut =
-            localPayload.cutoutPath && !isEphemeralPath(localPayload.cutoutPath)
-              ? localPayload.cutoutPath
-              : ''
-          const localOrig =
-            localPayload.originalPath && !isEphemeralPath(localPayload.originalPath)
-              ? localPayload.originalPath
-              : ''
-          const mirrored = await local.mirrorCloudCard(cloudRes.card, {
-            cutoutPath: localCut || cutoutFileId || '',
-            originalPath: localOrig || originalFileId || ''
-          })
-          res = { ...cloudRes, card: (mirrored && mirrored.card) || cloudRes.card }
-          if (res.card.breedReviewStatus === 'pending' || res.card.pendingBreed) {
-            local.upsertBreedReview({
-              _id: res.card.breedReviewId || '',
-              cardId: res.card._id,
-              fromBreed: res.card.breed || '',
-              toBreed: res.card.pendingBreed || '',
-              recognizedBreed: res.card.recognizedBreed || '',
-              status: 'pending',
-              createdAt: res.card.createdAt || Date.now()
-            })
-          }
-        } catch (e) {
-          console.warn('[api] mirrorCloudCard fail', e)
-        }
-      }
+      const pushed = await sendCardToCloud(localCardId, localPayload)
+      if (pushed) res = pushed
     } catch (e) {
-      // 云失败：保留本地结果，不回滚用户可见状态
+      // 云失败：保留本地结果，不回滚用户可见状态；之后 syncPending 会补传
       console.warn('[api] cloud createCard fail, keep local', e)
+    } finally {
+      delete _pushing[localCardId]
     }
   }
   // 刷新缓存
@@ -630,6 +1045,22 @@ async function ensureLocalCard(cardId) {
   return null
 }
 
+/** 云端明确拒绝的请求重试也没用；其余（断网、超时、云函数异常）之后再试 */
+const NO_RETRY_CODES = ['CONTENT_RISKY', 'BAD_REQUEST', 'NOT_FOUND', 'FORBIDDEN']
+function isRetryable(err) {
+  return !(err && err.code && NO_RETRY_CODES.indexOf(err.code) >= 0)
+}
+
+/** 只在本机的卡（card_ 开头）整张补传，不用单独记字段 */
+function markCardPendingQuiet(cardId, keys) {
+  if (!cardId || /^(card_|debug_)/.test(String(cardId))) return
+  try {
+    local.markCardPending(cardId, keys)
+  } catch (e) {
+    /* 记不下就算了，不影响这次保存 */
+  }
+}
+
 async function updateCard(cardId, patch, { requireCloudWrite = false } = {}) {
   // 云端合并出来的卡可能不在本地：先镜像再改
   await ensureLocalCard(cardId)
@@ -674,6 +1105,7 @@ async function updateCard(cardId, patch, { requireCloudWrite = false } = {}) {
     try {
       const cloudRes = await callCloud('updateCard', { cardId, patch: safePatch })
       if (cloudRes && cloudRes.card) {
+        local.clearCardPending(cardId, Object.keys(safePatch))
         // 刚写入的 geo 以本地补丁为准，防止镜像把散开坐标冲掉
         const mirroredCard = {
           ...cloudRes.card,
@@ -706,7 +1138,12 @@ async function updateCard(cardId, patch, { requireCloudWrite = false } = {}) {
         throw e
       }
       console.warn('[api] cloud updateCard fail, keep local', e)
+      // 网络或云端故障：记下哪些字段没传上去，之后补传；云端明确拒绝的（日期不对等）不重试
+      if (localRes && isRetryable(e)) markCardPendingQuiet(cardId, Object.keys(safePatch))
     }
+  } else if (localRes) {
+    // 云还没连上（启动时初始化失败等）：同样记下，连上后补传
+    markCardPendingQuiet(cardId, Object.keys(safePatch))
   }
   if (!res || !res.card) {
     if (localRes && localRes.card) return localRes
@@ -889,6 +1326,34 @@ async function reattachCardImage(cardId, filePath) {
   return res
 }
 
+/**
+ * 原图卡补贴纸：服务忙时先用原图存下的卡，事后重新抠好了换上贴纸。
+ * 只换 cutout，原图不动；贴纸先落到本地，再传云，两边一起改。
+ * 开了云但贴纸没传上去就整体不改（猫卡还是原图卡，可以再试），免得云端指向一个本机路径。
+ */
+async function restickerCard(cardId, cutoutPath, { coat } = {}) {
+  if (!cardId || !cutoutPath) throw new Error('缺少贴纸')
+  const ensured = await ensureLocalCard(cardId)
+  if (!ensured) throw new Error('找不到这张卡')
+
+  const localPath = await persistLocalImage(cutoutPath)
+  const stable = localPath && !isEphemeralPath(localPath) ? localPath : cutoutPath
+  let cutoutFileId = ''
+  if (useCloud) {
+    cutoutFileId = await uploadLocalImageToCloud(stable, 'cards/cutout')
+    if (!cutoutFileId) throw new Error('贴纸没传上去，稍后再试一次')
+  }
+  const patch = {
+    cutoutPath: (!isEphemeralPath(stable) && stable) || cutoutFileId || stable,
+    cutoutFileId,
+    mattingFailed: false
+  }
+  if (coat !== undefined) patch.coat = coat
+  const res = await updateCard(cardId, patch)
+  if (!res || !res.card) throw new Error('贴纸没保存上，请重试')
+  return res
+}
+
 /** 按 _id 合并：云端覆盖同 id，本地独有（云写失败时）保留；云端空列表不会清掉本地 */
 function mergeById(cloudList, localList) {
   const map = {}
@@ -906,7 +1371,9 @@ async function listMemories(cardId) {
   if (!useCloud) return localRes
   try {
     const cloudRes = await callCloud('listMemories', { cardId })
-    const memories = mergeById(cloudRes && cloudRes.memories, localRes.memories).sort(
+    const deleted = local.deletedMemoryIds()
+    const cloudMemories = ((cloudRes && cloudRes.memories) || []).filter((m) => m && deleted.indexOf(m._id) < 0)
+    const memories = mergeById(cloudMemories, localRes.memories).sort(
       (a, b) => (a.createdAt || 0) - (b.createdAt || 0)
     )
     return { memories }
@@ -1007,36 +1474,58 @@ async function createMemory(payload) {
   await ensureLocalCard(payload && payload.cardId)
   const imagePath = await persistLocalImage(payload.imagePath)
   const input = { ...payload, imagePath }
+  let localId = ''
   return dualWrite({
     action: 'createMemory',
-    localWrite: () => local.createMemory(input),
-    cloudPayload: async () => ({
+    localWrite: async () => {
+      const res = await local.createMemory(input)
+      if (res && res.memory) {
+        localId = res.memory._id
+        _pushing[localId] = true
+      }
+      return res
+    },
+    // clientId：云端据此去重，这次没传上、之后补传也不会存出两条
+    cloudPayload: async (localRes) => ({
       ...input,
       imagePath: '',
-      imageFileId: await uploadLocalImageToCloud(imagePath, 'memories/photos')
+      imageFileId: await uploadLocalImageToCloud(imagePath, 'memories/photos'),
+      clientId: localId,
+      clientCreatedAt: (localRes && localRes.memory && localRes.memory.createdAt) || 0
     }),
     afterCloud: async (cloudRes, localRes) => {
-      const localId = localRes && localRes.memory && localRes.memory._id
       if (cloudRes && cloudRes.memory && localId) {
         const re = await local.rekeyMemory(localId, cloudRes.memory)
         if (re && re.memory) return { memory: re.memory }
       }
       return cloudRes || localRes
     }
+  }).finally(() => {
+    delete _pushing[localId]
   })
 }
 
 async function deleteMemory(memoryId) {
-  return dualWrite({
-    action: 'deleteMemory',
-    localWrite: () => local.deleteMemory(memoryId),
-    cloudPayload: { memoryId },
-    afterCloud: (cloudRes, localRes) => ({
+  const localRes = await local.deleteMemory(memoryId)
+  // 还没传上云的记忆（mem_ 开头）云端没有，本机删掉就完了
+  if (String(memoryId || '').indexOf('mem_') === 0) return localRes
+  if (!useCloud) {
+    local.markMemoryDeleted(memoryId)
+    return localRes
+  }
+  try {
+    const cloudRes = await callCloud('deleteMemory', { memoryId })
+    return {
       ...(localRes || {}),
       ...(cloudRes || {}),
       cardId: (cloudRes && cloudRes.cardId) || (localRes && localRes.cardId) || ''
-    })
-  })
+    }
+  } catch (e) {
+    console.warn('[api] cloud deleteMemory fail, keep local', e)
+    // 云端没删成：记下来，列表里不再显示，之后补删（否则下次打开它又回来了）
+    if (isRetryable(e)) local.markMemoryDeleted(memoryId)
+    return localRes
+  }
 }
 
 async function reportDuelResult(payload) {
@@ -1111,6 +1600,15 @@ async function getCloudRoomState() {
   return lastCloudRoom
 }
 
+function furnitureFromCloud(cloudUser) {
+  if (!cloudUser || !Array.isArray(cloudUser.roomFurniture)) return null
+  try {
+    return local.mirrorCloudFurniture(cloudUser.roomFurniture, cloudUser.roomFurnitureAt)
+  } catch (e) {
+    return null
+  }
+}
+
 async function getRoomState() {
   const [localRoom, cloudRes] = await Promise.all([
     local.getRoomState({ cloudMode: useCloud }),
@@ -1144,7 +1642,8 @@ async function getRoomState() {
         displayCard: cloudRes.displayCard || localRoom.displayCard || null,
         care: localRoom.care,
         careBars: localRoom.careBars,
-        furniture: localRoom.furniture,
+        // 家具摆放：云端比本机新（换了手机、重装）就用云端的，否则用本机的
+        furniture: furnitureFromCloud(cloudRes.user) || localRoom.furniture,
         ...localOuting
       }
     : useCloud
@@ -1243,7 +1742,18 @@ async function careCat(payload) {
 }
 
 async function saveRoomFurniture(payload) {
-  return local.saveRoomFurniture(payload || {})
+  // 双写：本机先存（立刻生效），再同步到用户资料；云端没存上就记下，之后补传
+  const res = await local.saveRoomFurniture(payload || {})
+  local.markProfilePending(['roomFurniture'])
+  if (useCloud) {
+    try {
+      await callCloud('updateProfile', { roomFurniture: res.furniture })
+      local.clearProfilePending(['roomFurniture'])
+    } catch (e) {
+      console.warn('[api] cloud save furniture fail, keep local', e)
+    }
+  }
+  return res
 }
 
 async function interactVisitor({ visitId, action, source } = {}) {
@@ -1382,6 +1892,111 @@ async function releaseCard(cardId) {
   return res
 }
 
+/** 本机存的图片文件（USER_DATA_PATH 下）顺手删掉；删不掉不影响结果 */
+function removeLocalFiles(paths) {
+  const root = (wx.env && wx.env.USER_DATA_PATH) || ''
+  if (!root || typeof wx.getFileSystemManager !== 'function') return
+  const fs = wx.getFileSystemManager()
+  ;(paths || []).forEach((p) => {
+    if (!p || String(p).indexOf(root) !== 0) return
+    try {
+      fs.unlink({ filePath: p, fail: () => {} })
+    } catch (e) {
+      /* ignore */
+    }
+  })
+}
+
+/**
+ * 删除猫卡：只删自己这一份，不进流浪池。
+ * 和送去流浪一样以云端为准：云端没删成就整体不删（否则下次同步它又会从云端回来），
+ * 云端删成后再清本机；只存在本机的卡直接删本机。
+ */
+async function deleteCard(cardId) {
+  if (!cardId) throw new Error('缺少猫卡')
+  let localRes
+  if (useCloud && !String(cardId).startsWith('card_')) {
+    const res = await callCloud('deleteCard', { cardId })
+    if (!res || !res.ok) throw new Error((res && res.error) || '没删成，请确认云函数已更新')
+    lastCloudRoom = null
+    localRes = await local.deleteCard(cardId, { viaCloud: true, cloudRoom: res.room || null })
+  } else {
+    localRes = await local.deleteCard(cardId)
+  }
+  if (localRes.user) cache.cacheUser(localRes.user)
+  const gone = localRes.card || {}
+  removeLocalFiles([
+    gone.cutoutPath,
+    gone.originalPath,
+    ...(localRes.memories || []).map((m) => m.imagePath)
+  ])
+  await refreshCardCache()
+  return { ok: true }
+}
+
+/**
+ * 24 小时内把准备去流浪的卡叫回来。云端的卡以云端为准（放回 cards），再镜像到本机；
+ * 只在本机的卡直接从本机留着的那份恢复。
+ */
+async function recallReleased(item) {
+  const releasedId = (item && item._id) || ''
+  const cardId = (item && item.cardId) || ''
+  if (!releasedId && !cardId) throw new Error('缺少卡片')
+  const cloudOwned = useCloud && String(releasedId).indexOf('rel_') !== 0 && String(cardId).indexOf('card_') !== 0
+  let res
+  if (cloudOwned) {
+    const cloudRes = await callCloud('recallReleased', { releasedId, cardId })
+    if (!cloudRes || !cloudRes.card) throw new Error('没叫回来，请确认云函数已更新')
+    res = await local.recallReleased(releasedId || cardId, { viaCloud: true })
+    const paths = res.paths || {}
+    const mirrored = await local.mirrorCloudCard(cloudRes.card, {
+      cutoutPath: preferPath(paths.cutoutPath, cloudRes.card.cutoutPath),
+      originalPath: preferPath(paths.originalPath, cloudRes.card.originalPath)
+    })
+    res = { ...res, card: (mirrored && mirrored.card) || cloudRes.card }
+  } else {
+    res = await local.recallReleased(releasedId || cardId)
+  }
+  if (res.user) cache.cacheUser(res.user)
+  await refreshCardCache()
+  return { ok: true, card: res.card || null }
+}
+
+/**
+ * 删除我的全部数据（注销）。云端为准：云端没删干净就报错，本机先不动，可以再点一次接着删；
+ * 云端删完再清本机的数据库、缓存和图片文件。
+ */
+async function deleteAccount() {
+  if (useCloud) {
+    const res = await callCloud('deleteAccount', { confirm: 'DELETE' })
+    if (!res || !res.ok) throw new Error('没删成，请确认云函数已更新')
+  }
+  // 本机：存储全清（含隐私同意、缓存、待同步标记），用户目录下的图片删掉
+  lastCloudRoom = null
+  _lastSyncAt = 0
+  Object.keys(_syncSkip).forEach((k) => delete _syncSkip[k])
+  local.resetAll()
+  try {
+    wx.clearStorageSync()
+  } catch (e) {
+    console.warn('[api] clear storage fail', e)
+  }
+  try {
+    const root = (wx.env && wx.env.USER_DATA_PATH) || ''
+    const fs = wx.getFileSystemManager()
+    if (root) {
+      fs.readdir({
+        dirPath: root,
+        success: (r) => (r.files || []).forEach((name) => fs.unlink({ filePath: `${root}/${name}`, fail() {} })),
+        fail() {}
+      })
+    }
+  } catch (e) {
+    /* 图片删不掉不影响结果 */
+  }
+  return { ok: true }
+}
+
 async function listMyReleased() {
   const localRes = await local.listMyReleased()
   if (!useCloud) return localRes
@@ -1389,9 +2004,15 @@ async function listMyReleased() {
     const cloudRes = await callCloud('listMyReleased', {})
     const cloudList = (cloudRes && cloudRes.list) || []
     const map = {}
+    const cloudKeys = {}
+    cloudList.forEach((c) => {
+      if (c) cloudKeys[c.cardId || c._id] = true
+    })
     ;(localRes.list || []).forEach((r) => {
       if (!r) return
       const key = r.cardId || r._id
+      // 云端送走过的记录云端已经没有了：在别的手机上叫回来了，本机不再显示
+      if (String(r._id).indexOf('rel_') !== 0 && !cloudKeys[key]) return
       map[key] = r
     })
     cloudList.forEach((c) => {
@@ -1403,7 +2024,10 @@ async function listMyReleased() {
         ...c,
         cutoutPath: (hit && hit.cutoutPath) || c.cutoutFileId || c.cutoutPath || '',
         statusLabel: c.statusLabel || (hit && hit.statusLabel) || '',
-        statusTone: c.statusTone || c.status || (hit && hit.statusTone) || 'wandering'
+        statusTone: c.statusTone || c.status || (hit && hit.statusTone) || 'wandering',
+        // 能不能叫回来只听云端的
+        canRecall: !!c.canRecall,
+        recallUntil: c.recallUntil || 0
       }
     })
     const list = Object.keys(map)
@@ -1594,6 +2218,7 @@ async function backfillMissingCardGeo(options = {}) {
 
 module.exports = {
   setCloudEnabled,
+  syncPending,
   login,
   getProfile,
   updateProfile,
@@ -1612,8 +2237,12 @@ module.exports = {
   reviewBreedChange,
   listBreedReviews,
   reattachCardImage,
+  restickerCard,
   releaseCard,
+  deleteCard,
   listMyReleased,
+  recallReleased,
+  deleteAccount,
   adoptVisitor,
   createVisitInvite,
   acceptVisitInvite,
