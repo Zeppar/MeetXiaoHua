@@ -8,6 +8,9 @@
  *   node tools/video/make.js 素材包      只重新出剪映素材包
  *   node tools/video/make.js 预览 120   截出第 120 秒的一帧，看排版（多个时间用逗号隔开）
  *
+ * 换图：把照片或视频按镜号命名（镜2.jpg、镜49.mp4；一镜放几张就叫 镜12-1.jpg、镜12-2.jpg），
+ * 放进 video-drafts/补拍/，再运行 node tools/video/make.js 样片。
+ *
  * 需要：Node、Python（numpy、scipy、Pillow）、Chrome。生成的东西在 tools/video/build/，
  * 最后的样片和素材包放到 video-drafts/。
  */
@@ -28,7 +31,37 @@ function python(args) {
 const timeline = () => JSON.parse(fs.readFileSync(path.join(BUILD, 'timeline.json'), 'utf8'))
 const rm = (p) => fs.rmSync(p, { recursive: true, force: true })
 
+function scanReplace() {
+  const dir = path.join(REPO, 'video-drafts', '补拍')
+  const map = {}
+  if (fs.existsSync(dir)) {
+    for (const f of fs.readdirSync(dir).sort((a, b) => a.localeCompare(b, 'zh', { numeric: true }))) {
+      const m = /^镜([0-9a-zA-Z]+)(?:-\d+)?\.(jpe?g|png|webp|heic|mp4|mov|m4v)$/i.exec(f)
+      if (m) (map[m[1]] = map[m[1]] || []).push(f)
+    }
+  }
+  return map
+}
+
 const STEPS = {
+  async 头像() {
+    console.log('▶ 生成卡通形象')
+    const r = spawnSync(process.execPath, [path.join(__dirname, 'avatars.js')], { stdio: 'inherit' })
+    if (r.status !== 0) throw new Error('avatars.js 出错')
+    if (!fs.existsSync(path.join(BUILD, 'family-bg.jpg'))) python([path.join(__dirname, 'stylize.py')])
+  },
+  async 换图() {
+    const map = scanReplace()
+    fs.mkdirSync(BUILD, { recursive: true })
+    fs.writeFileSync(path.join(BUILD, 'replace.js'), 'var REPLACE = ' + JSON.stringify(map, null, 1) + '\n')
+    const n = Object.keys(map).length
+    console.log(n ? `▶ 补拍目录里换掉了 ${n} 个镜头：` + Object.keys(map).map((k) => '镜' + k).join('、') : '▶ 补拍目录里还没有素材，全部用占位画面')
+  },
+  async 抽帧() {
+    console.log('▶ 抽取视频帧（第一次比较慢，之后只抽新加的）')
+    const old = process.env.USE_GPU; process.env.USE_GPU = '1'
+    try { await runPage('frames.html', '', { timeout: 1800 }) } finally { if (old === undefined) delete process.env.USE_GPU; else process.env.USE_GPU = old }
+  },
   async 截图() {
     console.log('▶ 渲染小程序截图')
     rm(path.join(BUILD, 'html'))
@@ -56,7 +89,7 @@ const STEPS = {
   },
   async 编码样片() {
     console.log('▶ 编码样片（带字幕、配乐）')
-    await runPage('video.html', 'mode=video&music=music.wav&out=sample.mp4')
+    await runPage('video.html', 'mode=video&music=1&out=sample.mp4', { timeout: 7200 })
     const name = timeline().name
     fs.mkdirSync(OUT, { recursive: true })
     fs.copyFileSync(path.join(BUILD, 'sample.mp4'), path.join(OUT, name + '-样片.mp4'))
@@ -65,7 +98,7 @@ const STEPS = {
   async 分镜片段() {
     console.log('▶ 编码每个镜头的片段')
     rm(path.join(BUILD, 'clips'))
-    await runPage('video.html', 'mode=clips')
+    await runPage('video.html', 'mode=clips&kbps=1200', { timeout: 7200 })  // 素材包里的片段码率低一些，控制仓库体积
   },
   async 音频() {
     console.log('▶ 配乐、环境音转成 m4a')
@@ -112,16 +145,17 @@ function script(doc) {
 }
 
 const GROUPS = {
-  全部: ['截图', '时间轴', '配乐', '环境音', '编码样片', '分镜片段', '音频', '打包'],
-  样片: ['时间轴', '配乐', '环境音', '编码样片'],
+  全部: ['截图', '头像', '换图', '抽帧', '时间轴', '配乐', '环境音', '编码样片', '分镜片段', '音频', '打包'],
+  样片: ['头像', '换图', '抽帧', '时间轴', '配乐', '编码样片'],
   截图: ['截图'],
-  素材包: ['时间轴', '配乐', '环境音', '分镜片段', '音频', '打包']
+  素材包: ['头像', '换图', '抽帧', '时间轴', '配乐', '环境音', '分镜片段', '音频', '打包']
 }
 
 ;(async () => {
   const [cmd = '全部', arg] = process.argv.slice(2)
   const t0 = Date.now()
   if (cmd === '预览') {
+    await STEPS.头像(); await STEPS.换图(); await STEPS.抽帧()
     await runPage('video.html', 'mode=stills&t=' + (arg || '0'))
     console.log('  → tools/video/build/stills/')
     return

@@ -67,8 +67,8 @@ function runPage(page, query = '', { timeout = 1200 } = {}) {
     })
     server.listen(0, '127.0.0.1', () => {
       const url = `http://127.0.0.1:${server.address().port}/tools/video/page/${page}?${query}`
-      chrome = spawn(chromePath(), ['--headless=new', '--disable-gpu', '--autoplay-policy=no-user-gesture-required',
-        '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--user-data-dir=' + path.join(BUILD, 'chrome-profile'),
+      chrome = spawn(chromePath(), ['--headless=new', ...(process.env.USE_GPU ? [] : ['--disable-gpu']), '--autoplay-policy=no-user-gesture-required',
+        '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--user-data-dir=' + path.join(BUILD, 'chrome-profile' + (process.env.CHROME_PROFILE || '')),
         '--window-size=600,600', url], { stdio: 'ignore' })
       timer = setTimeout(() => finish(new Error('超时：' + page)), timeout * 1000)
     })

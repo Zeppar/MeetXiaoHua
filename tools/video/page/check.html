@@ -1,0 +1,16 @@
+<!doctype html><meta charset="utf-8"><body><video id="v" muted playsinline></video><canvas id="c" width="540" height="960"></canvas><script>
+// 检查生成的样片：读时长和尺寸，按时间截几帧存到 build/check/
+const Q = new URLSearchParams(location.search); const v = document.getElementById('v'); const c = document.getElementById('c'); const g = c.getContext('2d')
+const log = (m) => fetch('/log', { method: 'POST', body: String(m) })
+v.src = Q.get('file')
+v.onerror = () => { log('ERR 视频打不开 ' + (v.error && v.error.code)); fetch('/done', { method: 'POST' }) }
+v.onloadedmetadata = async () => {
+  log(`时长 ${v.duration.toFixed(1)} 秒，${v.videoWidth}×${v.videoHeight}`)
+  for (const ts of (Q.get('t') || '').split(',').filter(Boolean)) {
+    v.currentTime = +ts; await new Promise((o) => (v.onseeked = o)); await new Promise((o) => setTimeout(o, 150))
+    g.drawImage(v, 0, 0, 540, 960)
+    await fetch('/save?name=' + encodeURIComponent('check/' + ts + '.jpg'), { method: 'POST', body: await new Promise((o) => c.toBlob(o, 'image/jpeg', 0.8)) })
+  }
+  fetch('/done', { method: 'POST' })
+}
+</script>

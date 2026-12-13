@@ -1,0 +1,82 @@
+<!doctype html>
+<meta charset="utf-8">
+<body>
+<video id="v" muted playsinline></video>
+<canvas id="c"></canvas>
+<script src="/tools/video/storyboard.js"></script>
+<script src="/tools/video/build/replace.js"></script>
+<script src="/tools/video/page/replace-apply.js"></script>
+<script>
+// 把分镜里用到的视频片段逐帧存成 JPG（build/frames/<视频名>/），渲染时按时间取帧，倒放也只是倒着取。
+// iPhone 拍的是 HEVC，要开显卡解码（make.js 会带上 USE_GPU）。
+const v = document.getElementById('v'); const c = document.getElementById('c'); const g = c.getContext('2d')
+const log = (m) => fetch('/log', { method: 'POST', body: String(m) })
+const save = (name, body) => fetch('/save?name=' + encodeURIComponent(name), { method: 'POST', body })
+const MAX = 14 // 每段最多取多少秒
+
+function collect() {
+  const ranges = {}
+  const add = (file, a, b) => { const r = ranges[file] || [Infinity, -Infinity]; ranges[file] = [Math.min(r[0], a), Math.max(r[1], b)] }
+  const walk = (x) => {
+    if (!x || typeof x !== 'object') return
+    if (Array.isArray(x)) return x.forEach(walk)
+    if (x.t === 'vid') add(x.file, x.end !== undefined ? Math.max(0, x.end - MAX) : x.in, x.end !== undefined ? x.end : x.in + MAX)
+    if (x.vid) add(x.vid, Math.max(0, x.at - 0.5), x.at + 0.5)
+    Object.values(x).forEach(walk)
+  }
+  SHOTS.forEach((s) => walk(s[1]))
+  return ranges
+}
+
+async function grab(file, a, b) {
+  v.src = videoUrl(file)
+  await new Promise((ok, bad) => { v.onloadedmetadata = ok; v.onerror = () => bad(new Error('打不开 ' + file)) })
+  b = Math.min(b, v.duration - 0.05)
+  c.width = v.videoWidth; c.height = v.videoHeight
+  const dir = 'frames/' + frameDir(file) + '/'
+  const index = []; const pending = []
+  let n = 0
+  const shoot = (t) => {
+    g.drawImage(v, 0, 0)
+    const name = String(n++).padStart(5, '0') + '.jpg'
+    index.push({ t: +t.toFixed(4), f: name })
+    pending.push(new Promise((done) => c.toBlob((blob) => save(dir + name, blob).then(done), 'image/jpeg', 0.86)))
+  }
+  v.currentTime = a; await new Promise((ok) => (v.onseeked = ok))
+  // 先正常播放，按帧回调取帧；播放卡住超过 2.5 秒，就改成一帧一帧跳着取
+  let last = a; let stalled = false
+  await new Promise((ok) => {
+    let lastBeat = performance.now()
+    const dog = setInterval(() => { if (performance.now() - lastBeat > 2500) { stalled = true; clearInterval(dog); v.pause(); ok() } }, 500)
+    const onFrame = (now, meta) => {
+      const t = meta.mediaTime
+      if (t > b || v.ended) { clearInterval(dog); v.pause(); return ok() }
+      shoot(t); last = t; lastBeat = performance.now()
+      v.requestVideoFrameCallback(onFrame)
+    }
+    v.requestVideoFrameCallback(onFrame)
+    v.onended = () => { clearInterval(dog); ok() }
+    v.play().catch(() => {})
+  })
+  if (stalled) {
+    log('  ' + file + '：播放卡住，改成逐帧跳转')
+    for (let t = last + 1 / 30; t <= b; t += 1 / 30) {
+      v.currentTime = t
+      await Promise.race([new Promise((ok) => (v.onseeked = ok)), new Promise((ok) => setTimeout(ok, 3000))])
+      shoot(t)
+    }
+  }
+  await Promise.all(pending)
+  await save(dir + 'index.json', JSON.stringify({ w: c.width, h: c.height, a, b, dur: v.duration, frames: index }))
+  log(`  ${file}：${a.toFixed(1)}～${b.toFixed(1)} 秒，${index.length} 帧`)
+}
+
+;(async () => {
+  const ranges = collect()
+  for (const [file, [a, b]] of Object.entries(ranges)) {
+    const r = await fetch('/tools/video/build/frames/' + encodeURIComponent(frameDir(file)) + '/index.json')
+    if (r.ok) { const idx = await r.json(); const fr = idx.frames; const ia = idx.a !== undefined ? idx.a : fr[0].t; const ib = idx.b !== undefined ? idx.b : fr[fr.length - 1].t; if (ia <= a + 0.1 && ib >= Math.min(b, idx.dur || b) - 0.3) continue }
+    await grab(file, a, b)
+  }
+})().catch((e) => log('ERR ' + e.message)).then(() => fetch('/done', { method: 'POST' }))
+</script>

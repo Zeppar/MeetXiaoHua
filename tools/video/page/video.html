@@ -4,6 +4,8 @@
 <canvas id="c" width="1080" height="1920"></canvas>
 <script src="/tools/video/page/mp4mux.js"></script>
 <script src="/tools/video/storyboard.js"></script>
+<script src="/tools/video/build/replace.js"></script>
+<script src="/tools/video/page/replace-apply.js"></script>
 <script>
 // 视频渲染页：由 make.js 用无头 Chrome 打开。分镜在 storyboard.js，这里只管怎么画、怎么编码
 const W = 1080, H = 1920, FPS = 30
@@ -13,56 +15,166 @@ const BUILD = '/tools/video/build/'
 const cv = document.getElementById('c'); const g = cv.getContext('2d')
 const Q = new URLSearchParams(location.search)
 const log = (m) => fetch('/log', { method: 'POST', body: String(m) })
+const save = (name, body) => fetch('/save?name=' + encodeURIComponent(name), { method: 'POST', body })
+const FULL = { x: 0, y: 0, w: W, h: H }
+const BAND = { x: 0, y: 285, w: W, h: 1350 } // 回忆：上下带黑边的 4:5 画面
 
-// ---------- 时间轴 ----------
-const chars = (s) => s.replace(/[，。、「」：；！？…\s]/g, '').length
+// ================= 时间轴 =================
+const chars = (s) => s.replace(/[，。、「」：；！？…—\s]/g, '').length
 const lineDur = (s) => s === '|' ? 1.5 : s[0] === '#' ? 2.8 : Math.max(1.8, chars(s) / 3.4 + 0.7)
+const HIDE_COUNTER = new Set(['chapter', 'title', 'black', 'app', 'credits', 'flip'])
 let cursor = 0
+let sticky = { grade: 'none', rain: 0, amb: 1, counter: null }
+let lastCount = null
 const TL = SHOTS.map(([id, v, lines, o = {}]) => {
   let t = o.lead !== undefined ? o.lead : 0.5
   const items = lines.map((s) => { const d = lineDur(s); const it = { s, a: t, b: t + d }; t += d; return it }).filter((x) => x.s !== '|')
   const dur = Math.max(o.min || 0, t + 0.8)
-  const shot = { id, v, items, dur, start: cursor, trans: o.trans || 'fade', rain: o.rain, amb: o.amb }
+  const vis = Array.isArray(v) ? v : [v]
+  for (const k of ['grade', 'rain', 'amb']) if (o[k] !== undefined) sticky[k] = o[k]
+  // 计数器：写了就变，没写就沿用；null 隐藏
+  let counter = null
+  if (o.counter === null) { sticky.counter = null } else if (o.counter !== undefined) {
+    const to = typeof o.counter === 'number' ? o.counter : o.counter.to
+    const at = typeof o.counter === 'number' ? 0 : (items[o.counter.line] ? items[o.counter.line].a : 0)
+    counter = { from: lastCount === null ? to : lastCount, to, at }
+    sticky.counter = to; lastCount = to
+  } else if (sticky.counter !== null) counter = { from: sticky.counter, to: sticky.counter, at: 0 }
+  if (counter && o.counter === undefined && HIDE_COUNTER.has(vis[0].t)) counter = null
+  const mem = !o.present && vis.some((x) => ['photo', 'vid', 'fade', 'text'].includes(x.t))
+  const shot = { id, vis, w: o.w || vis.map(() => 1), items, dur, start: cursor, trans: o.trans || 'fade', o, mem, counter,
+    grade: sticky.grade, rain: o.rain, amb: sticky.amb, freeze: o.freeze || null, sfx: o.sfx || [] }
   cursor += dur
   return shot
 })
 const TOTAL = Q.get('cut') ? +Q.get('cut') : cursor
-const TRANS = { fade: 0.6, fast: 0.35, dissolve: 1.6, cut: 0 }
+const TRANS = { fade: 0.6, fast: 0.3, dissolve: 1.6, cut: 0 }
 
-// ---------- 素材 ----------
+// ================= 素材 =================
 const IMG = {}
-const loadImg = (k, src) => new Promise((ok, bad) => { const i = new Image(); i.onload = () => { IMG[k] = i; ok() }; i.onerror = () => bad(new Error('图片打不开：' + src)); i.src = src })
+function imageUrl(key) {
+  if (IMAGES[key]) return IMAGES[key]
+  if (key.startsWith('cats/')) return '/video-drafts/Cats/' + key.slice(5)
+  if (key.startsWith('补拍/')) return '/video-drafts/' + key
+  if (key.startsWith('avatar-')) return BUILD + 'avatars/' + key + '.svg'
+  if (/\.[a-z0-9]+$/i.test(key)) return '/tools/video/' + key
+  return BUILD + 'shots/' + key + '.png'
+}
+const loadImg = (k) => new Promise((ok, bad) => { const i = new Image(); i.onload = () => { IMG[k] = i; ok() }; i.onerror = () => bad(new Error('图片打不开：' + imageUrl(k))); i.src = imageUrl(k) })
+const FAMILY = {
+  lao: [545, 1210, 300, 0], zhi: [335, 1215, 230, 1], hei: [760, 1215, 240, 1], bai: [640, 1545, 290, 1], xxb: [185, 1530, 170, 2], xxh: [855, 1530, 170, 2],
+  hua: [405, 1535, 240, 3], riben: [130, 1225, 210, 4], dog: [955, 1240, 290, 5], hen: [990, 1560, 200, 6]
+}
+function staticKeys() {
+  const keys = new Set(['room-bg'])
+  const walk = (x) => {
+    if (!x || typeof x !== 'object') return
+    if (Array.isArray(x)) return x.forEach(walk)
+    if (x.t === 'photo' || x.t === 'app' || x.t === 'card') keys.add(x.src)
+    if (x.top) keys.add(x.top)
+    if (x.t === 'fade') { keys.add(x.a); keys.add(x.b) }
+    if (x.t === 'flip') { keys.add(x.real); keys.add(x.cartoon) }
+    if (x.t === 'family') Object.keys(FAMILY).forEach((k) => keys.add('avatar-' + k))
+    if (x.t === 'credits') x.items.forEach((it) => { if (typeof it.real === 'string') keys.add(it.real); keys.add(it.cartoon) })
+  }
+  TL.forEach((s) => walk(s.vis))
+  return [...keys]
+}
+// 视频：build/frames/<名字>/ 里的逐帧 JPG，按时间取最近的一帧
+const FRAMES = {}
+const BITMAPS = new Map()
+async function loadFrameIndex(file) {
+  if (FRAMES[file]) return
+  const r = await fetch(BUILD + 'frames/' + encodeURIComponent(frameDir(file)) + '/index.json')
+  if (!r.ok) { log('  缺少视频帧：' + file + '，这段先显示黑屏（运行 make.js 会自动抽帧）'); FRAMES[file] = null; return }
+  FRAMES[file] = await r.json()
+}
+function frameUrl(file, t) {
+  if (!FRAMES[file]) return null
+  const fr = FRAMES[file].frames
+  let lo = 0, hi = fr.length - 1
+  while (lo < hi) { const m = (lo + hi) >> 1; if (fr[m].t < t) lo = m + 1; else hi = m }
+  if (lo > 0 && Math.abs(fr[lo - 1].t - t) < Math.abs(fr[lo].t - t)) lo--
+  return BUILD + 'frames/' + encodeURIComponent(frameDir(file)) + '/' + fr[lo].f
+}
+async function bitmap(url) {
+  if (BITMAPS.has(url)) { const b = BITMAPS.get(url); BITMAPS.delete(url); BITMAPS.set(url, b); return b }
+  const b = await createImageBitmap(await (await fetch(url)).blob())
+  BITMAPS.set(url, b)
+  // 缓存满了只移出，不主动 close：别处可能还拿着这一帧（片尾、定格），交给浏览器回收
+  while (BITMAPS.size > 90) BITMAPS.delete(BITMAPS.keys().next().value)
+  return b
+}
 
-// ---------- 画 ----------
+// ================= 镜头里的画面 =================
 const ease = (x) => x < 0 ? 0 : x > 1 ? 1 : x * x * (3 - 2 * x)
+function itemAt(shot, lt) {
+  const fz = shot.freeze ? shot.freeze.dur : 0
+  if (fz && lt < fz) return { item: shot.vis[0], ilt: 0, idur: (shot.dur - fz) * shot.w[0] / shot.w.reduce((a, b) => a + b, 0), frozen: true }
+  const total = shot.dur - fz; const sum = shot.w.reduce((a, b) => a + b, 0)
+  let t = lt - fz; let acc = 0
+  for (let i = 0; i < shot.vis.length; i++) {
+    const d = total * shot.w[i] / sum
+    if (t < acc + d || i === shot.vis.length - 1) return { item: shot.vis[i], ilt: Math.max(0, t - acc), idur: d, idx: i }
+    acc += d
+  }
+}
+function vidTime(item, ilt, idur) {
+  const start = item.end !== undefined ? item.end - idur * item.rate : item.in
+  return item.reverse ? start + (idur - ilt) * item.rate : start + ilt * item.rate
+}
+function shotAt(t) { let i = TL.findIndex((s) => t < s.start + s.dur); return i < 0 ? TL.length - 1 : i }
+async function prepareShot(shot, lt) {
+  const { item, ilt, idur } = itemAt(shot, lt)
+  if (item.t === 'vid') { const u = frameUrl(item.file, vidTime(item, ilt, idur)); item._bmp = u ? await bitmap(u) : null }
+}
+async function prepare(t) {
+  const i = shotAt(t); const cur = TL[i]; const lt = t - cur.start
+  await prepareShot(cur, lt)
+  if (i > 0 && lt < (TRANS[cur.trans] || 0)) await prepareShot(TL[i - 1], TL[i - 1].dur + lt)
+}
+
+// ================= 画 =================
 function rrect(x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath() }
 function wrap(text, font, maxW) {
   g.font = font; const out = []; let cur = ''
   for (const ch of text) { if (g.measureText(cur + ch).width > maxW && cur) { out.push(cur); cur = ch } else cur += ch }
   if (cur) out.push(cur); return out
 }
+function hash(i, s = 1) { const x = Math.sin(i * 127.1 + s * 311.7) * 43758.5453; return x - Math.floor(x) }
 
-function drawPhoto(v, p) {
-  const im = IMG[v.src]; const k = ease(p)
-  const fx = v.from[0] + (v.to[0] - v.from[0]) * k, fy = v.from[1] + (v.to[1] - v.from[1]) * k, z = v.from[2] + (v.to[2] - v.from[2]) * k
-  const s = Math.max(W / im.width, H / im.height) * z // 先铺满，再放大
-  const sw = W / s, sh = H / s
-  g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
-  g.drawImage(im, Math.max(0, Math.min(im.width - sw, fx * im.width - sw / 2)), Math.max(0, Math.min(im.height - sh, fy * im.height - sh / 2)), sw, sh, 0, 0, W, H)
+// 铺满（或完整放下）一个矩形，带推镜；from/to = [横向, 纵向, 放大]
+function drawCover(img, r, from, to, p, fit) {
+  const k = ease(p); const iw = img.width, ih = img.height
+  const fx = from[0] + (to[0] - from[0]) * k, fy = from[1] + (to[1] - from[1]) * k, z = from[2] + (to[2] - from[2]) * k
+  if (fit === 'contain') {
+    const s = Math.min(r.w / iw, r.h / ih) * z; const dw = iw * s, dh = ih * s
+    g.drawImage(img, r.x + (r.w - dw) / 2, r.y + (r.h - dh) / 2, dw, dh); return
+  }
+  const s = Math.max(r.w / iw, r.h / ih) * z; const sw = r.w / s, sh = r.h / s
+  g.drawImage(img, Math.max(0, Math.min(iw - sw, fx * iw - sw / 2)), Math.max(0, Math.min(ih - sh, fy * ih - sh / 2)), sw, sh, r.x, r.y, r.w, r.h)
 }
 
-function drawPlaceholder(label) {
-  g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
+const GRADES = {
+  summer: { f: 'saturate(1.12) contrast(1.03)' },
+  autumn: { f: 'sepia(0.22) saturate(1.06) contrast(1.02)', tint: 'rgba(255,180,100,0.07)' },
+  late: { f: 'saturate(0.7) brightness(0.97)', tint: 'rgba(110,140,185,0.09)' },
+  winter: { f: 'saturate(0.32) brightness(0.95) contrast(1.06)', tint: 'rgba(100,140,200,0.12)' },
+  warm: { f: 'saturate(1.18) brightness(1.03)', tint: 'rgba(255,190,120,0.06)' },
+  rewind: { f: 'saturate(0.85) contrast(1.08)', tint: 'rgba(255,60,120,0.04)' },
+  none: { f: 'none' }
+}
+
+function drawPlaceholder(label, r) {
+  g.fillStyle = '#0b0b0c'; g.fillRect(r.x, r.y, r.w, r.h)
   g.save(); g.strokeStyle = 'rgba(255,255,255,0.16)'; g.lineWidth = 3; g.setLineDash([20, 16]); rrect(150, 330, W - 300, 1120, 36); g.stroke(); g.restore()
-  // 「待实拍」小章
   g.font = `700 34px ${SANS}`; const tag = '待实拍'; const tw = g.measureText(tag).width + 44
   g.save(); g.translate(W / 2, 760); g.rotate(-0.05); g.strokeStyle = '#f08a4b'; g.lineWidth = 3; rrect(-tw / 2, -30, tw, 60, 10); g.stroke()
   g.fillStyle = '#f08a4b'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(tag, 0, 2); g.restore()
-  g.fillStyle = '#9d948a'; g.textAlign = 'center'; g.textBaseline = 'middle'
-  const rows = []; label.split('\n').forEach((s, i) => wrap(s, i ? `400 36px ${SANS}` : `600 44px ${SANS}`, 640).forEach((r) => rows.push([r, i])))
-  rows.forEach(([r, i], k) => { g.font = i ? `400 36px ${SANS}` : `600 44px ${SANS}`; g.fillStyle = i ? '#7d756c' : '#b3aaa0'; g.fillText(r, W / 2, 870 + k * 64) })
+  g.textAlign = 'center'; g.textBaseline = 'middle'
+  const rows = []; label.split('\n').forEach((s, i) => wrap(s, i ? `400 36px ${SANS}` : `600 44px ${SANS}`, 640).forEach((row) => rows.push([row, i])))
+  rows.forEach(([row, i], k) => { g.font = i ? `400 36px ${SANS}` : `600 44px ${SANS}`; g.fillStyle = i ? '#7d756c' : '#b3aaa0'; g.fillText(row, W / 2, 870 + k * 64) })
 }
-
 const PHONE = { w: 665, x: (W - 665) / 2, y: 170 }
 function phoneFrame(drawInside) {
   const h = PHONE.w * 1624 / 750
@@ -74,11 +186,10 @@ function note(text) {
   g.font = `500 30px ${SANS}`; g.fillStyle = 'rgba(255,255,255,0.5)'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, W / 2, 110)
 }
 function drawApp(v, p) {
-  g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
   const im = IMG[v.src]
   phoneFrame((x, y, w, h) => {
     if (v.scroll) {
-      const to = v.scroll[1] === 'auto' ? im.height - 1624 : v.scroll[1] // 'auto' = 滚到底
+      const to = v.scroll[1] === 'auto' ? im.height - 1624 : v.scroll[1]
       const k = ease((p - 0.15) / 0.6); const off = v.scroll[0] + (to - v.scroll[0]) * k
       g.drawImage(im, 0, off, 750, 1624, x, y, w, h)
       if (v.top) g.drawImage(IMG[v.top], 0, 0, 750, 92, x, y, w, 92 * w / 750)
@@ -86,138 +197,260 @@ function drawApp(v, p) {
   })
   note(v.note)
 }
-function drawRoom(v, lt, dur) {
-  g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
-  const seq = v.seq; const step = 1.4; const fade = 0.6
-  phoneFrame((x, y, w, h) => {
-    g.drawImage(IMG['room-' + seq[0]], 0, 0, 750, 1624, x, y, w, h)
-    for (let i = 1; i < seq.length; i++) {
-      const a = ease((lt - (0.5 + (i - 1) * step)) / fade)
-      if (a <= 0) break
-      g.globalAlpha = a; g.drawImage(IMG['room-' + seq[i]], 0, 0, 750, 1624, x, y, w, h); g.globalAlpha = 1
-    }
-  })
-  note('录屏：小程序里的「后山小屋」')
-}
-function drawCard(v, p) {
-  g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
-  const im = IMG[v.src]; const w = 860; const h = im.height * w / im.width; const s = 1 + 0.03 * p
-  g.save(); g.translate(W / 2, 860); g.rotate(-0.025); g.scale(s, s); g.drawImage(im, -w / 2, -h / 2, w, h); g.restore()
-  note('小程序里的猫卡')
-}
-function drawTitle(text, p) {
-  g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
-  g.globalAlpha = ease(p / 0.3); g.fillStyle = '#fdf6ec'; g.font = `400 132px ${HAND}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, W / 2, 900)
-  g.fillStyle = 'rgba(240,138,75,0.9)'; g.fillRect(W / 2 - 60, 1010, 120, 4); g.globalAlpha = 1
-}
-function drawCredits(lines, lt) {
-  g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
-  g.textAlign = 'center'; g.textBaseline = 'middle'
-  lines.forEach((s, i) => {
-    const a = ease((lt - 0.6 - i * 1.6) / 0.8); if (a <= 0) return
-    g.globalAlpha = a; g.fillStyle = i === lines.length - 1 ? '#b9afa4' : '#fdf6ec'
-    g.font = i === lines.length - 1 ? `400 52px ${HAND}` : `400 76px ${HAND}`
-    g.fillText(s, W / 2, 700 + i * 150 + (i === lines.length - 1 ? 40 : 0)); g.globalAlpha = 1
-  })
+function centerText(text, font, color, y) { g.font = font; g.fillStyle = color; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, W / 2, y) }
+
+// 一张白边贴纸卡：真实照片（裁切）或卡通形象
+function stickerCard(x, y, w, img, crop, name, cartoon) {
+  const h = w + 130
+  g.save(); g.shadowColor = 'rgba(0,0,0,0.35)'; g.shadowBlur = 40; g.shadowOffsetY = 12; rrect(x, y, w, h, 28); g.fillStyle = '#fffdf9'; g.fill(); g.restore()
+  const r = { x: x + 26, y: y + 26, w: w - 52, h: w - 52 }
+  g.save(); rrect(r.x, r.y, r.w, r.h, 18); g.clip()
+  if (cartoon) { g.fillStyle = '#f4ede2'; g.fillRect(r.x, r.y, r.w, r.h); drawCover(img, { x: r.x + 20, y: r.y + 20, w: r.w - 40, h: r.h - 40 }, [0.5, 0.5, 1], [0.5, 0.5, 1], 0, 'contain') }
+  else drawCover(img, r, crop, crop, 0)
+  g.restore()
+  g.font = `400 58px ${HAND}`; g.fillStyle = '#2b2622'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(name, x + w / 2, y + w + 40)
 }
 
-function drawSubs(shot, lt) {
+function drawFamily(shot, lt, frozen) {
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
+  const sc = frozen ? 1 - 0.16 * ease((lt - 0.3) / 0.9) : 1
+  g.save(); g.translate(W / 2, H / 2); g.scale(sc, sc); g.translate(-W / 2, -H / 2)
+  if (frozen && sc < 0.999) { g.save(); g.shadowColor = 'rgba(0,0,0,0.5)'; g.shadowBlur = 50; g.fillStyle = '#fffdf9'; g.fillRect(-40, -40, W + 80, H + 260); g.restore() }
+  g.save(); g.filter = GRADES.warm.f; drawCover(IMG['room-bg'], FULL, [0.5, 0.55, 1], [0.5, 0.55, 1], 0); g.restore()
+  g.fillStyle = 'rgba(255,190,120,0.06)'; g.fillRect(0, 0, W, H)
+  const order = Object.entries(FAMILY).sort((a, b) => a[1][1] - b[1][1])
+  for (const [k, [x, base, size, line]] of order) {
+    const at = frozen ? -1 : (shot.items[line] ? shot.items[line].a : 0)
+    const a = frozen ? 1 : ease((lt - at) / 0.35); if (a <= 0) continue
+    const pop = frozen ? 1 : 0.7 + 0.3 * ease((lt - at) / 0.35) + 0.06 * Math.sin(Math.min(1, (lt - at) / 0.5) * Math.PI)
+    g.save(); g.globalAlpha *= a
+    g.fillStyle = 'rgba(60,40,20,0.22)'; g.beginPath(); g.ellipse(x, base - 4, size * 0.34, size * 0.06, 0, 0, Math.PI * 2); g.fill()
+    const s = size * pop; g.drawImage(IMG['avatar-' + k], x - s / 2, base - s * 0.96, s, s)
+    g.restore()
+  }
+  g.restore()
+  if (frozen) {
+    if (sc < 0.999) centerText('后山的猫 · 全家福 · 2026 冬', `400 54px ${HAND}`, '#2b2622', H / 2 + (H / 2 + 110) * sc)
+    if (lt < 0.45) { g.fillStyle = `rgba(255,255,255,${1 - lt / 0.45})`; g.fillRect(0, 0, W, H) }
+  }
+}
+
+function drawCredits(shot, lt) {
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
+  const items = shot.vis[0].items; const head = 1.2; const slot = (shot.dur - head - 1) / items.length
+  const k = Math.floor((lt - head) / slot); if (k < 0 || k >= items.length) return
+  const it = items[k]; const tt = lt - head - k * slot
+  const a = Math.min(ease(tt / 0.4), ease((slot - tt) / 0.4))
+  g.save(); g.globalAlpha *= a
+  g.font = `500 32px ${SANS}`; g.fillStyle = 'rgba(255,255,255,0.55)'; g.textAlign = 'center'
+  g.fillText('真实', 300, 560); g.fillText('卡通', 780, 560)
+  const real = typeof it.real === 'string' ? IMG[it.real] : it._bmp
+  if (real) stickerCard(80, 600, 440, real, it.crop, it.name, false)
+  stickerCard(560, 600, 440, IMG[it.cartoon], null, it.name, true)
+  g.restore()
+}
+
+function drawFlip(v, lt, dur) {
+  g.fillStyle = '#14110f'; g.fillRect(0, 0, W, H)
+  const flipAt = dur * 0.46; const half = 0.32
+  let sx, showCartoon
+  if (lt < flipAt - half) { sx = 1; showCartoon = false } else if (lt < flipAt) { sx = Math.cos(((lt - (flipAt - half)) / half) * Math.PI / 2); showCartoon = false } else if (lt < flipAt + half) { sx = Math.sin(((lt - flipAt) / half) * Math.PI / 2); showCartoon = true } else { sx = 1; showCartoon = true }
+  g.save(); g.translate(W / 2, 0); g.scale(Math.max(0.001, sx), 1); g.translate(-W / 2, 0)
+  if (showCartoon) stickerCard(220, 560, 640, IMG[v.cartoon], null, v.name, true)
+  else stickerCard(220, 560, 640, IMG[v.real], v.crop, v.name, false)
+  g.restore()
+  note(showCartoon ? '卡通的样子' : '真实的样子')
+}
+
+function drawItem(shot, item, ilt, idur, r) {
+  const p = idur > 0 ? Math.max(0, Math.min(1, ilt / idur)) : 0
+  switch (item.t) {
+    case 'photo': drawCover(IMG[item.src], r, item.from, item.to, p, item.fit); break
+    case 'vid': if (item._bmp) drawCover(item._bmp, r, [0.5, 0.5, 1], [0.5, 0.5, 1], p); break
+    case 'fade': {
+      drawCover(IMG[item.a], r, [0.5, 0.5, 1], [0.5, 0.5, 1], 0)
+      const a = ease((ilt - item.at) / item.dur)
+      if (a > 0) { g.save(); g.globalAlpha *= a; drawCover(IMG[item.b], r, [0.5, 0.5, 1], [0.5, 0.5, 1], 0); g.restore() }
+      break
+    }
+    case 'text': {
+      g.fillStyle = '#000'; g.fillRect(r.x, r.y, r.w, r.h)
+      const chs = [...item.text]; const n = item.reverse ? Math.ceil(chs.length * (1 - ease(p * 1.15))) : chs.length
+      g.font = `700 54px ${SANS}`; g.fillStyle = '#fff'; g.textAlign = 'left'; g.textBaseline = 'middle'
+      const full = g.measureText(item.text).width; g.fillText(chs.slice(0, n).join(''), W / 2 - full / 2, r.y + r.h / 2)
+      break
+    }
+    case 'ph': drawPlaceholder(item.label, r); break
+    case 'app': g.fillStyle = '#000'; g.fillRect(0, 0, W, H); drawApp(item, p); break
+    case 'chapter':
+      g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
+      g.globalAlpha *= Math.min(ease(ilt / 0.4), ease((idur - ilt) / 0.4))
+      centerText(item.text, `400 84px ${HAND}`, '#fdf6ec', H / 2); g.fillStyle = 'rgba(240,138,75,0.9)'; g.fillRect(W / 2 - 50, H / 2 + 72, 100, 4)
+      break
+    case 'title':
+      g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
+      g.globalAlpha *= ease(ilt / 0.6)
+      centerText(item.text, `400 140px ${HAND}`, '#fdf6ec', 880); g.fillStyle = 'rgba(240,138,75,0.9)'; g.fillRect(W / 2 - 60, 990, 120, 4)
+      if (item.sub) centerText(item.sub, `400 46px ${HAND}`, 'rgba(253,246,236,0.7)', 1070)
+      break
+    case 'family': drawFamily(shot, ilt, item.frozen); break
+    case 'credits': drawCredits(shot, ilt); break
+    case 'flip': drawFlip(item, ilt, idur); break
+    default: g.fillStyle = '#000'; g.fillRect(r.x, r.y, r.w, r.h)
+  }
+}
+
+// —— 画面效果 ——
+function drawRain(r, t, dir) {
+  g.save(); g.strokeStyle = 'rgba(205,215,235,0.32)'; g.lineWidth = 2
+  for (let i = 0; i < 170; i++) {
+    const sp = 1500 + hash(i, 2) * 900; const len = 50 + hash(i, 3) * 50; const span = r.h + 200
+    let y = (hash(i, 4) * span + dir * t * sp) % span; if (y < 0) y += span; y += r.y - 100
+    const x = r.x + hash(i, 1) * r.w
+    g.beginPath(); g.moveTo(x, y); g.lineTo(x - 9 * dir, y - len * dir); g.stroke()
+  }
+  g.restore()
+}
+function drawSnow(r, t, dir) {
+  g.save(); g.fillStyle = 'rgba(255,255,255,0.88)'
+  for (let i = 0; i < 180; i++) {
+    const sz = 1.6 + hash(i, 5) * 4.2; const sp = 50 + hash(i, 6) * 110 + sz * 8; const span = r.h + 40
+    let y = (hash(i, 7) * span + dir * t * sp) % span; if (y < 0) y += span; y += r.y - 20
+    const x = r.x + ((hash(i, 8) * r.w + Math.sin(t * (0.5 + hash(i, 9)) + i) * 26) % r.w + r.w) % r.w
+    g.globalAlpha = 0.5 + hash(i, 10) * 0.5; g.beginPath(); g.arc(x, y, sz, 0, Math.PI * 2); g.fill()
+  }
+  g.restore()
+}
+const GRAIN = []
+function makeGrain() {
+  for (let k = 0; k < 4; k++) {
+    const c = document.createElement('canvas'); c.width = 540; c.height = 675; const x = c.getContext('2d'); const d = x.createImageData(540, 675)
+    for (let i = 0; i < d.data.length; i += 4) { const v = Math.random() * 255; d.data[i] = d.data[i + 1] = d.data[i + 2] = v; d.data[i + 3] = 255 }
+    x.putImageData(d, 0, 0); GRAIN.push(c)
+  }
+}
+function drawGrain(r, t) { g.save(); g.globalAlpha *= 0.06; g.globalCompositeOperation = 'overlay'; g.drawImage(GRAIN[Math.floor(t * 12) % 4], r.x, r.y, r.w, r.h); g.restore() }
+function drawVhs(r, t) {
+  const f = Math.floor(t * FPS)
+  for (let k = 0; k < 2; k++) {
+    const y = r.y + hash(f, k + 20) * (r.h - 60); const h = 18 + hash(f, k + 30) * 50; const dx = (hash(f, k + 40) - 0.5) * 60
+    g.drawImage(cv, r.x, y, r.w, h, r.x + dx, y, r.w, h)
+  }
+  g.save(); g.fillStyle = 'rgba(0,0,0,0.14)'; for (let y = r.y; y < r.y + r.h; y += 4) g.fillRect(r.x, y, r.w, 1.5); g.restore()
+  g.save(); g.globalAlpha *= 0.85; g.font = `700 54px ${SANS}`; g.fillStyle = '#fff'; g.textAlign = 'left'; g.textBaseline = 'middle'
+  g.fillText('◀◀', 60, r.y + 70); g.font = `600 28px ${SANS}`; g.fillText('倒带', 150, r.y + 72); g.restore()
+}
+function drawFreezeCard(fz, r, lt) {
+  g.save(); g.fillStyle = 'rgba(0,0,0,0.28)'; g.fillRect(r.x, r.y, r.w, r.h)
+  if (lt < 0.18) { g.fillStyle = `rgba(255,255,255,${0.8 * (1 - lt / 0.18)})`; g.fillRect(r.x, r.y, r.w, r.h) }
+  const a = ease((lt - 0.1) / 0.25); g.globalAlpha *= a
+  const cy = r.y + r.h * 0.72
+  g.font = `400 130px ${HAND}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round'
+  g.strokeStyle = 'rgba(0,0,0,0.85)'; g.lineWidth = 14; g.strokeText(fz.name, W / 2, cy); g.fillStyle = '#fff'; g.fillText(fz.name, W / 2, cy)
+  const s = 1 + 0.5 * (1 - ease((lt - 0.35) / 0.2))
+  g.translate(W / 2, cy + 130); g.rotate(-0.08); g.scale(s, s)
+  g.globalAlpha *= ease((lt - 0.35) / 0.15)
+  g.font = `800 54px ${SANS}`; const text = '罪名：' + fz.crime; const tw = g.measureText(text).width + 50
+  g.strokeStyle = '#e0453a'; g.lineWidth = 7; rrect(-tw / 2, -46, tw, 92, 12); g.stroke()
+  g.fillStyle = '#e0453a'; g.fillText(text, 0, 2)
+  g.restore()
+}
+function drawCounter(shot, lt, r) {
+  const c = shot.counter; if (!c || shot.vis[0].frozen) return
+  const k = c.from === c.to ? 1 : ease((lt - c.at) / 0.6)
+  const y = r === FULL ? 150 : Math.max(120, r.y - 140)
+  g.save(); g.textAlign = 'left'; g.textBaseline = 'middle'; g.shadowColor = 'rgba(0,0,0,0.6)'; g.shadowBlur = 12
+  g.font = `500 28px ${SANS}`; g.fillStyle = 'rgba(255,255,255,0.72)'; g.fillText('后山的猫', 60, y)
+  g.font = `400 88px ${HAND}`
+  if (k < 1) { g.globalAlpha = 1 - k; g.fillStyle = '#fff'; g.fillText(String(c.from), 190, y - 30 * k) }
+  g.globalAlpha = k; g.fillStyle = c.to === 0 ? 'rgba(255,255,255,0.55)' : '#fff'; g.fillText(String(c.to), 190, y + 30 * (1 - k))
+  g.restore()
+}
+function drawSubs(shot, lt, r) {
   const it = shot.items.find((x) => lt >= x.a && lt < x.b); if (!it) return
   const a = Math.min(ease((lt - it.a) / 0.18), ease((it.b - lt) / 0.18))
   const cap = it.s[0] === '#'; const text = cap ? it.s.slice(1) : it.s
   const font = cap ? `400 70px ${HAND}` : `700 54px ${SANS}`
   const rows = wrap(text, font, 940)
-  g.save(); g.globalAlpha = a; g.font = font; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round'
-  rows.forEach((r, k) => {
-    const y = 1700 + k * (cap ? 88 : 74) - (rows.length - 1) * 30
-    g.strokeStyle = 'rgba(0,0,0,0.85)'; g.lineWidth = cap ? 10 : 11; g.strokeText(r, W / 2, y)
-    g.fillStyle = cap ? '#fdf6ec' : '#ffffff'; g.fillText(r, W / 2, y)
+  const base = r === BAND ? 1778 : 1700
+  g.save(); g.globalAlpha *= a; g.font = font; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round'
+  rows.forEach((row, k) => {
+    const y = base + k * (cap ? 88 : 72) - (rows.length - 1) * 30
+    g.strokeStyle = 'rgba(0,0,0,0.85)'; g.lineWidth = cap ? 10 : 11; g.strokeText(row, W / 2, y)
+    g.fillStyle = cap ? '#fdf6ec' : '#ffffff'; g.fillText(row, W / 2, y)
   })
   g.restore()
 }
 
 let SUBS = !Q.get('nosubs'); let MARK = !Q.get('nomark')
+const NO_GRADE = new Set(['app', 'chapter', 'title', 'credits', 'flip', 'family'])
 function drawShot(shot, lt) {
-  const v = shot.v; const p = Math.max(0, Math.min(1, lt / shot.dur))
-  if (v.t === 'photo') drawPhoto(v, p)
-  else if (v.t === 'ph') drawPlaceholder(v.label)
-  else if (v.t === 'app') drawApp(v, p)
-  else if (v.t === 'room') drawRoom(v, lt, shot.dur)
-  else if (v.t === 'card') drawCard(v, p)
-  else if (v.t === 'title') drawTitle(v.text, lt)
-  else if (v.t === 'credits') drawCredits(v.lines, lt)
-  else { g.fillStyle = '#000'; g.fillRect(0, 0, W, H) }
-  if (SUBS) drawSubs(shot, lt)
+  const o = shot.o
+  g.save(); g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
+  let r = shot.mem ? BAND : FULL
+  if (o.bars === 'retract') {
+    const k = ease((lt - (shot.dur - 1.5)) / 1.2)
+    r = { x: 0, y: BAND.y * (1 - k), w: W, h: BAND.h + (H - BAND.h) * k }
+  }
+  const at = itemAt(shot, lt)
+  g.save(); g.beginPath(); g.rect(r.x, r.y, r.w, r.h); g.clip()
+  const graded = !NO_GRADE.has(at.item.t)
+  const gr = GRADES[o.rewind ? 'rewind' : shot.grade] || GRADES.none
+  let filter = graded ? gr.f : 'none'
+  if (graded && (o.grey || o.ungrey)) { const k = ease(lt / shot.dur); filter = (filter === 'none' ? '' : filter + ' ') + `grayscale(${o.grey ? k : 1 - k})` }
+  g.filter = filter
+  drawItem(shot, at.item, at.ilt, at.idur, r)
+  g.filter = 'none'
+  if (graded && gr.tint) { g.fillStyle = gr.tint; g.fillRect(r.x, r.y, r.w, r.h) }
+  if (o.rainfx) drawRain(r, lt, o.rainfx === 'up' ? -1 : 1)
+  if (o.snow) drawSnow(r, lt, o.snow === 'up' ? -1 : 1)
+  if (shot.mem) drawGrain(r, shot.start + lt)
+  if (at.frozen) drawFreezeCard(shot.freeze, r, lt)
+  if (o.rewind && at.item.t !== 'black') drawVhs(r, lt)
+  g.restore()
+  drawCounter(shot, lt, r)
+  if (SUBS) drawSubs(shot, lt, r)
+  g.restore()
 }
 
 function frameAt(t) {
-  let i = TL.findIndex((s) => t < s.start + s.dur); if (i < 0) i = TL.length - 1
-  const cur = TL[i]; const lt = t - cur.start; const tr = TRANS[cur.trans] || 0
+  const i = shotAt(t); const cur = TL[i]; const lt = t - cur.start; const tr = TRANS[cur.trans] || 0
   if (i > 0 && tr && lt < tr) {
     const prev = TL[i - 1]; drawShot(prev, prev.dur + lt)
-    g.globalAlpha = ease(lt / tr); drawShot(cur, lt); g.globalAlpha = 1
+    g.save(); g.globalAlpha = ease(lt / tr); drawShot(cur, lt); g.restore()
   } else drawShot(cur, lt)
-  // 角标：这是样片
   if (MARK && SETTINGS.mark) { g.font = `500 26px ${SANS}`; g.fillStyle = 'rgba(255,255,255,0.32)'; g.textAlign = 'right'; g.textBaseline = 'top'; g.fillText(SETTINGS.mark, W - 40, 40) }
 }
 
-// ---------- 声音：风声垫底，下雨的镜头加雨声 ----------
+// ================= 声音 =================
 function buildAudio(ctx, t0, out) {
   const len = ctx.sampleRate * 4; const buf = ctx.createBuffer(1, len, ctx.sampleRate); const d = buf.getChannelData(0)
-  let last = 0; for (let i = 0; i < len; i++) { const w = Math.random() * 2 - 1; d[i] = w; }
+  for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1
   const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true
-  const dest = out || ctx.createMediaStreamDestination()
+  const dest = out
   const chain = (nodes, gain) => { let n = src; nodes.forEach((x) => { n.connect(x); n = x }); const gn = ctx.createGain(); gn.gain.value = gain; n.connect(gn); gn.connect(dest); return gn }
-  const f = (type, freq, q) => { const x = ctx.createBiquadFilter(); x.type = type; x.frequency.value = freq; if (q) x.Q.value = q; return x }
+  const f = (type, freq) => { const x = ctx.createBiquadFilter(); x.type = type; x.frequency.value = freq; return x }
   const wind = chain([f('lowpass', 380), f('lowpass', 600)], 0)
   const rain = chain([f('highpass', 1200), f('lowpass', 7500)], 0)
   const rumble = chain([f('lowpass', 220)], 0)
   TL.forEach((s) => {
     const at = t0 + s.start
-    const amb = s.amb === undefined ? 1 : s.amb
-    wind.gain.setTargetAtTime(0.05 * amb, at, 0.5)
-    const r = s.rain === undefined ? null : s.rain
-    if (r !== null) { rain.gain.setTargetAtTime(0.11 * r, at, r ? 0.9 : 1.6); rumble.gain.setTargetAtTime(0.09 * r, at, r ? 0.9 : 1.6) }
+    wind.gain.setTargetAtTime(0.05 * s.amb, at, 0.5)
+    if (s.rain !== undefined) { rain.gain.setTargetAtTime(0.11 * s.rain, at, s.rain ? 0.9 : 1.6); rumble.gain.setTargetAtTime(0.09 * s.rain, at, s.rain ? 0.9 : 1.6) }
   })
   wind.gain.setTargetAtTime(0, t0 + TOTAL - 3, 0.8)
   src.start(t0)
-  return dest.stream
 }
-
-// ---------- 离线逐帧编码（不赶实时，不丢帧） ----------
-async function makeVideoEncoder() {
-  for (const codec of ['avc1.42E02A', 'avc1.4D402A', 'avc1.64002A']) {
-    const c = { codec, width: W, height: H, bitrate: 4500000, bitrateMode: 'variable', framerate: FPS, latencyMode: 'quality', avc: { format: 'avc' } }
-    const r = await VideoEncoder.isConfigSupported(c).catch(() => ({ supported: false }))
-    if (r.supported) return c
-  }
-  throw new Error('no h264 encoder')
-}
-// 单个镜头：不带转场、不带字幕和声音，方便在剪映里逐段替换
-async function encodeClips() {
-  SUBS = false; MARK = false
-  const vcfg = await makeVideoEncoder()
-  const only = Q.get('only') ? Q.get('only').split(',') : null
-  for (let k = 0; k < TL.length; k++) {
-    const shot = TL[k]; if (only && only.indexOf(shot.id) < 0) continue
-    const vs = []; const keys = []; let avcC = null
-    const enc = new VideoEncoder({ output: (chunk, meta) => {
-      if (meta && meta.decoderConfig && meta.decoderConfig.description && !avcC) avcC = new Uint8Array(meta.decoderConfig.description.slice ? meta.decoderConfig.description.slice(0) : meta.decoderConfig.description)
-      const b = new Uint8Array(chunk.byteLength); chunk.copyTo(b); vs.push(b); keys.push(chunk.type === 'key') }, error: (e) => log('VENC ERROR ' + e.message) })
-    enc.configure(vcfg)
-    const N = Math.round(shot.dur * FPS)
-    for (let i = 0; i < N; i++) {
-      g.globalAlpha = 1; drawShot(shot, i / FPS)
-      const f = new VideoFrame(cv, { timestamp: Math.round(i / FPS * 1e6), duration: Math.round(1e6 / FPS) })
-      enc.encode(f, { keyFrame: i % (FPS * 2) === 0 }); f.close()
-      while (enc.encodeQueueSize > 4) await new Promise((r) => enc.addEventListener('dequeue', r, { once: true }))
+async function addSfx(ctx, out) {
+  const cache = {}
+  for (const s of TL) {
+    for (const [t, name, gain] of s.sfx) {
+      if (!cache[name]) cache[name] = await ctx.decodeAudioData(await (await fetch('/video-drafts/声音/' + encodeURIComponent(name) + '.wav')).arrayBuffer())
+      const src = ctx.createBufferSource(); src.buffer = cache[name]; const gn = ctx.createGain(); gn.gain.value = gain === undefined ? 1 : gain
+      src.connect(gn); gn.connect(out); src.start(Math.max(0, s.start + (t < 0 ? s.dur + t : t)))
     }
-    await enc.flush(); enc.close()
-    const name = 'clips/' + String(k + 1).padStart(2, '0') + '_镜' + shot.id + '.mp4'
-    await save(name, muxMp4({ width: W, height: H, fps: FPS, avcC, samples: vs, keys }, null))
   }
 }
-// 环境音（风声 + 雨声）导成 WAV
 function wavBlob(buf) {
   const n = buf.length; const ch = buf.numberOfChannels; const out = new DataView(new ArrayBuffer(44 + n * ch * 2))
   const ws = (o, s2) => [...s2].forEach((c, i) => out.setUint8(o + i, c.charCodeAt(0)))
@@ -227,122 +460,124 @@ function wavBlob(buf) {
   for (let i = 0; i < n; i++) for (let c = 0; c < ch; c++) { const v = Math.max(-1, Math.min(1, data[c][i])); out.setInt16(o, v < 0 ? v * 0x8000 : v * 0x7fff, true); o += 2 }
   return new Blob([out.buffer], { type: 'audio/wav' })
 }
-async function renderAmbience() {
+async function renderAudio(withMusic) {
   const octx = new OfflineAudioContext(2, Math.ceil(48000 * TOTAL), 48000)
   buildAudio(octx, 0, octx.destination)
+  await addSfx(octx, octx.destination)
+  if (withMusic) {
+    const mb = await octx.decodeAudioData(await (await fetch(BUILD + 'music.wav')).arrayBuffer())
+    const ms = octx.createBufferSource(); ms.buffer = mb; const mg = octx.createGain(); mg.gain.value = SETTINGS.musicVolume
+    ms.connect(mg); mg.connect(octx.destination); ms.start(0)
+  }
   return octx.startRendering()
 }
-async function encodeOffline() {
-  const t0 = performance.now()
-  const vcfg = await makeVideoEncoder()
-  log('video codec ' + vcfg.codec)
-  const vs = []; const keys = []; let avcC = null; let lastTs = -1; let reorder = 0
-  const enc = new VideoEncoder({
+
+// ================= 编码 =================
+async function makeVideoEncoder() {
+  for (const codec of ['avc1.42E02A', 'avc1.4D402A', 'avc1.64002A']) {
+    const c = { codec, width: W, height: H, bitrate: (+(Q.get('kbps')) || SETTINGS.videoKbps || 2000) * 1000, bitrateMode: 'variable', framerate: FPS, latencyMode: 'quality', avc: { format: 'avc' } }
+    const r = await VideoEncoder.isConfigSupported(c).catch(() => ({ supported: false }))
+    if (r.supported) return c
+  }
+  throw new Error('no h264 encoder')
+}
+function newEncoder(vcfg) {
+  const st = { vs: [], keys: [], avcC: null }
+  st.enc = new VideoEncoder({
     output: (chunk, meta) => {
-      if (meta && meta.decoderConfig && meta.decoderConfig.description && !avcC) avcC = new Uint8Array(meta.decoderConfig.description.slice ? meta.decoderConfig.description.slice(0) : meta.decoderConfig.description)
-      const b = new Uint8Array(chunk.byteLength); chunk.copyTo(b); vs.push(b); keys.push(chunk.type === 'key')
-      if (chunk.timestamp < lastTs) reorder++; lastTs = chunk.timestamp
+      if (meta && meta.decoderConfig && meta.decoderConfig.description && !st.avcC) st.avcC = new Uint8Array(meta.decoderConfig.description.slice ? meta.decoderConfig.description.slice(0) : meta.decoderConfig.description)
+      const b = new Uint8Array(chunk.byteLength); chunk.copyTo(b); st.vs.push(b); st.keys.push(chunk.type === 'key')
     },
     error: (e) => log('VENC ERROR ' + e.message)
   })
-  enc.configure(vcfg)
+  st.enc.configure(vcfg)
+  return st
+}
+async function pushFrame(st, i) {
+  const f = new VideoFrame(cv, { timestamp: Math.round(i / FPS * 1e6), duration: Math.round(1e6 / FPS) })
+  st.enc.encode(f, { keyFrame: i % (FPS * 2) === 0 }); f.close()
+  while (st.enc.encodeQueueSize > 4) await new Promise((r) => st.enc.addEventListener('dequeue', r, { once: true }))
+}
+async function encodeAudio(buf) {
+  const acfg = { codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 160000 }
+  const ok = await AudioEncoder.isConfigSupported(acfg).catch(() => ({ supported: false }))
+  if (!ok.supported) { log('没有 AAC 编码器，只出画面'); return null }
+  const as = []; let asc = null
+  const aenc = new AudioEncoder({
+    output: (chunk, meta) => {
+      if (meta && meta.decoderConfig && meta.decoderConfig.description && !asc) asc = new Uint8Array(meta.decoderConfig.description.slice ? meta.decoderConfig.description.slice(0) : meta.decoderConfig.description)
+      const b = new Uint8Array(chunk.byteLength); chunk.copyTo(b); as.push(b)
+    },
+    error: (e) => log('AENC ERROR ' + e.message)
+  })
+  aenc.configure(acfg)
+  const L = buf.getChannelData(0); const R = buf.getChannelData(1); const step = 4800
+  for (let i = 0; i < buf.length; i += step) {
+    const n = Math.min(step, buf.length - i); const data = new Float32Array(n * 2); data.set(L.subarray(i, i + n), 0); data.set(R.subarray(i, i + n), n)
+    const ad = new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: n, numberOfChannels: 2, timestamp: Math.round(i / 48000 * 1e6), data })
+    aenc.encode(ad); ad.close()
+  }
+  await aenc.flush(); aenc.close()
+  return { sampleRate: 48000, channels: 2, asc: asc || new Uint8Array([0x11, 0x90]), samples: as }
+}
+async function encodeVideo() {
+  const t0 = performance.now()
+  const st = newEncoder(await makeVideoEncoder())
   const N = Math.round(TOTAL * FPS)
   for (let i = 0; i < N; i++) {
     const t = i / FPS
-    frameAt(t)
-    const f = new VideoFrame(cv, { timestamp: Math.round(t * 1e6), duration: Math.round(1e6 / FPS) })
-    enc.encode(f, { keyFrame: i % (FPS * 2) === 0 }); f.close()
-    while (enc.encodeQueueSize > 4) await new Promise((r) => enc.addEventListener('dequeue', r, { once: true }))
-    if (i % 900 === 0) log(`frame ${i}/${N} ${((performance.now() - t0) / 1000).toFixed(0)}s`)
+    await prepare(t); frameAt(t); await pushFrame(st, i)
+    if (i % 1800 === 0) log(`  画面 ${Math.round(t)}/${Math.round(TOTAL)} 秒，用时 ${((performance.now() - t0) / 1000).toFixed(0)} 秒`)
   }
-  await enc.flush(); enc.close()
-  log(`video done ${vs.length} frames, reorder=${reorder}, ${((performance.now() - t0) / 1000).toFixed(0)}s`)
-
-  // 声音：离线渲染风声 / 雨声，再编成 AAC
-  let audio = null
-  const acfg = { codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 }
-  const asup = await AudioEncoder.isConfigSupported(acfg).catch(() => ({ supported: false }))
-  if (asup.supported) {
-    const octx = new OfflineAudioContext(2, Math.ceil(48000 * TOTAL), 48000)
-    buildAudio(octx, 0, octx.destination)
-    if (Q.get('music')) {
-      const ab = await (await fetch(BUILD + Q.get('music'))).arrayBuffer()
-      const mb = await octx.decodeAudioData(ab); const ms = octx.createBufferSource(); ms.buffer = mb
-      const mg = octx.createGain(); mg.gain.value = SETTINGS.musicVolume; ms.connect(mg); mg.connect(octx.destination); ms.start(0)
-      log('music mixed ' + mb.duration.toFixed(1) + 's')
-    }
-    const buf = await octx.startRendering()
-    const as = []; let asc = null
-    const aenc = new AudioEncoder({
-      output: (chunk, meta) => {
-        if (meta && meta.decoderConfig && meta.decoderConfig.description && !asc) asc = new Uint8Array(meta.decoderConfig.description.slice ? meta.decoderConfig.description.slice(0) : meta.decoderConfig.description)
-        const b = new Uint8Array(chunk.byteLength); chunk.copyTo(b); as.push(b)
-      },
-      error: (e) => log('AENC ERROR ' + e.message)
-    })
-    aenc.configure(acfg)
-    const L = buf.getChannelData(0); const R = buf.getChannelData(1); const step = 4800
-    for (let i = 0; i < buf.length; i += step) {
-      const n = Math.min(step, buf.length - i); const data = new Float32Array(n * 2); data.set(L.subarray(i, i + n), 0); data.set(R.subarray(i, i + n), n)
-      const ad = new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: n, numberOfChannels: 2, timestamp: Math.round(i / 48000 * 1e6), data })
-      aenc.encode(ad); ad.close()
-    }
-    await aenc.flush(); aenc.close()
-    audio = { sampleRate: 48000, channels: 2, asc: asc || new Uint8Array([0x11, 0x90]), samples: as }
-    log(`audio done ${as.length} frames, asc=${[...audio.asc].map((x) => x.toString(16)).join(' ')}`)
-  } else log('no AAC encoder, video only')
-
-  const blob = muxMp4({ width: W, height: H, fps: FPS, avcC, samples: vs, keys }, audio)
-  log(`mp4 ${(blob.size / 1e6).toFixed(1)}MB avcC=${avcC ? avcC.length : 0}`)
+  await st.enc.flush(); st.enc.close()
+  log(`  画面编完：${st.vs.length} 帧，用时 ${((performance.now() - t0) / 1000).toFixed(0)} 秒`)
+  const audio = await encodeAudio(await renderAudio(!!Q.get('music')))
+  const blob = muxMp4({ width: W, height: H, fps: FPS, avcC: st.avcC, samples: st.vs, keys: st.keys }, audio)
+  log(`  样片 ${(blob.size / 1e6).toFixed(1)} MB`)
   await save(Q.get('out') || 'video.mp4', blob)
 }
-
-
-// ---------- 运行 ----------
-// 图片：IMAGES 里有就用；带扩展名的按 tools/video/ 下的相对路径；其余是 build/shots/ 里的小程序截图
-function imageUrl(key) {
-  if (IMAGES[key]) return IMAGES[key]
-  if (/\.[a-z0-9]+$/i.test(key)) return '/tools/video/' + key
-  return BUILD + 'shots/' + key + '.png'
+// 单个镜头：不带转场、字幕、声音，方便在剪映里逐段替换
+async function encodeClips() {
+  SUBS = false; MARK = false
+  const vcfg = await makeVideoEncoder()
+  for (let k = 0; k < TL.length; k++) {
+    const shot = TL[k]; const st = newEncoder(vcfg); const N = Math.round(shot.dur * FPS)
+    for (let i = 0; i < N; i++) { const lt = i / FPS; await prepareShot(shot, lt); drawShot(shot, lt); await pushFrame(st, i) }
+    await st.enc.flush(); st.enc.close()
+    await save('clips/' + String(k + 1).padStart(2, '0') + '_镜' + shot.id + '.mp4', muxMp4({ width: W, height: H, fps: FPS, avcC: st.avcC, samples: st.vs, keys: st.keys }, null))
+  }
 }
-function usedImages() {
-  const keys = new Set()
-  TL.forEach(({ v }) => {
-    if (v.src) keys.add(v.src)
-    if (v.top) keys.add(v.top)
-    if (v.t === 'room') v.seq.forEach((n) => keys.add('room-' + n))
-  })
-  return [...keys]
-}
+
+// ================= 运行 =================
 function describe(v) {
-  if (v.t === 'ph') return '【待实拍】' + v.label.replace(/\n/g, '，')
-  if (v.t === 'photo') return '照片：' + imageUrl(v.src).replace(/^\//, '')
-  if (v.t === 'app') return v.note || ('小程序截图：' + v.src)
-  if (v.t === 'card') return '小程序里的猫卡'
-  if (v.t === 'room') return '小程序「后山小屋」录屏'
-  if (v.t === 'title') return '标题卡「' + v.text + '」'
-  if (v.t === 'credits') return '片尾名字'
-  return '黑屏'
+  const x = Array.isArray(v) ? v : [v]
+  return x.map((it) => ({
+    ph: () => '【待实拍】' + it.label.replace(/\n/g, '，'), photo: () => '照片：' + it.src.replace(/^cats\//, ''), vid: () => '视频：' + it.file + (it.reverse ? '（倒放）' : ''),
+    fade: () => it.a + ' → ' + it.b, app: () => it.note || ('小程序：' + it.src), title: () => '标题「' + it.text + '」', chapter: () => '章节卡「' + it.text + '」',
+    family: () => it.frozen ? '全家福定格' : '全家福', flip: () => '真实 ↔ 卡通', credits: () => '片尾：真实与卡通并排', text: () => '文字「' + it.text + '」'
+  }[it.t] || (() => '黑屏'))()).join(' / ')
 }
-const save = (name, body) => fetch('/save?name=' + encodeURIComponent(name), { method: 'POST', body })
-
 async function main() {
-  await Promise.all(usedImages().map((k) => loadImg(k, imageUrl(k))))
+  makeGrain()
+  await Promise.all(staticKeys().map(loadImg))
+  const files = new Set()
+  const walk = (x) => { if (!x || typeof x !== 'object') return; if (Array.isArray(x)) return x.forEach(walk); if (x.t === 'vid') files.add(x.file); if (x.real && x.real.vid) files.add(x.real.vid); Object.values(x).forEach(walk) }
+  TL.forEach((s) => walk(s.vis))
+  for (const f of files) await loadFrameIndex(f)
+  for (const s of TL) for (const v of s.vis) if (v.t === 'credits') for (const it of v.items) if (it.real && it.real.vid && frameUrl(it.real.vid, it.real.at)) it._bmp = await bitmap(frameUrl(it.real.vid, it.real.at))
   await Promise.all([document.fonts.load(`700 54px ${SANS}`), document.fonts.load(`400 70px ${HAND}`)])
   log(`总长 ${TOTAL.toFixed(1)} 秒，${TL.length} 个镜头`)
   await save('timeline.json', JSON.stringify({
     total: TOTAL, name: SETTINGS.name, chapters: CHAPTERS, music: MUSIC,
-    shots: TL.map((s) => ({ id: s.id, start: +s.start.toFixed(2), dur: +s.dur.toFixed(2), trans: s.trans, desc: describe(s.v),
+    shots: TL.map((s) => ({ id: s.id, start: +s.start.toFixed(2), dur: +s.dur.toFixed(2), trans: s.trans, desc: describe(s.vis),
       lines: s.items.map((x) => ({ s: x.s, a: +x.a.toFixed(2), b: +x.b.toFixed(2) })) }))
   }, null, 1))
   const mode = Q.get('mode')
   if (mode === 'stills') {
-    for (const ts of (Q.get('t') || '0').split(',')) {
-      frameAt(+ts); await save('stills/' + ts + '.jpg', await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.82)))
-    }
+    for (const ts of (Q.get('t') || '0').split(',')) { await prepare(+ts); frameAt(+ts); await save('stills/' + ts + '.jpg', await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.82))) }
   } else if (mode === 'clips') await encodeClips()
-  else if (mode === 'ambience') await save('ambience.wav', wavBlob(await renderAmbience()))
-  else if (mode === 'video') await encodeOffline()
+  else if (mode === 'ambience') { const octx = new OfflineAudioContext(2, Math.ceil(48000 * TOTAL), 48000); buildAudio(octx, 0, octx.destination); await addSfx(octx, octx.destination); await save('ambience.wav', wavBlob(await octx.startRendering())) }
+  else if (mode === 'video') await encodeVideo()
 }
 main().catch((e) => log('ERR ' + e.stack)).then(() => fetch('/done', { method: 'POST' }))
 </script>

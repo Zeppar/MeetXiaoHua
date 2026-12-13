@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 140" fill="none" stroke="#2b2622" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+  <!-- 老母鸡：圆滚滚，红鸡冠，尾巴翘起来 -->
+  <path d="M56 116 v16 M50 132 h12 M80 116 v16 M74 132 h12" stroke="#e9a53a" stroke-width="3.6"/>
+  <path d="M98 84 C108 60 124 56 128 70 C122 72 118 80 116 90 Z" fill="#7a4a2a"/>
+  <path d="M30 86 C30 62 52 52 72 56 C98 60 114 76 112 96 C110 116 92 124 70 122 C46 120 30 108 30 86 Z" fill="#a8643a"/>
+  <path d="M58 88 C70 82 90 86 96 98 C86 106 70 106 58 98 Z" fill="#8a5030"/>
+  <path d="M62 94 q10 4 22 2 M64 100 q10 3 20 1" stroke="#6a3a20" stroke-width="2"/>
+  <g transform="translate(40 52)">
+    <ellipse cx="0" cy="0" rx="18" ry="17" fill="#a8643a"/>
+    <path d="M-10 -14 C-12 -24 -4 -26 -2 -18 C0 -28 8 -26 6 -17 C12 -24 16 -16 10 -12 Z" fill="#e0453a"/>
+    <path d="M-17 2 l-12 4 l12 4 Z" fill="#e9a53a"/>
+    <path d="M-14 11 c-2 8 4 10 6 4 Z" fill="#e0453a" stroke-width="2.4"/>
+    <ellipse cx="-6" cy="-3" rx="3" ry="3.6" fill="#2b2622"/><circle cx="-5" cy="-4.4" r="1" fill="#fff" stroke="none"/>
+    <circle cx="3" cy="6" r="3.6" fill="#f2a7b5" stroke="none" opacity="0.8"/>
+  </g>
+</svg>
