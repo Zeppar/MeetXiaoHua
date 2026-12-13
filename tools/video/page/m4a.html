@@ -1,0 +1,25 @@
+<!doctype html><meta charset="utf-8"><body><script src="/tools/video/page/mp4mux.js"></script><script>
+// 把 /out 下的 WAV 编成 AAC，封装成 m4a
+const Q = new URLSearchParams(location.search); const log = (m) => fetch('/log', { method: 'POST', body: String(m) })
+async function one(src, out) {
+  const ab = await (await fetch('/tools/video/build/' + src)).arrayBuffer()
+  const buf = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(ab)
+  const cfg = { codec: 'mp4a.40.2', sampleRate: buf.sampleRate, numberOfChannels: 2, bitrate: 192000 }
+  const as = []; let asc = null
+  const enc = new AudioEncoder({ output: (c, meta) => {
+    if (meta && meta.decoderConfig && meta.decoderConfig.description && !asc) asc = new Uint8Array(meta.decoderConfig.description.slice ? meta.decoderConfig.description.slice(0) : meta.decoderConfig.description)
+    const b = new Uint8Array(c.byteLength); c.copyTo(b); as.push(b) }, error: (e) => log('AENC ' + e.message) })
+  enc.configure(cfg)
+  const L = buf.getChannelData(0); const R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L; const step = 4800
+  for (let i = 0; i < buf.length; i += step) {
+    const n = Math.min(step, buf.length - i); const d = new Float32Array(n * 2); d.set(L.subarray(i, i + n), 0); d.set(R.subarray(i, i + n), n)
+    const a = new AudioData({ format: 'f32-planar', sampleRate: buf.sampleRate, numberOfFrames: n, numberOfChannels: 2, timestamp: Math.round(i / buf.sampleRate * 1e6), data: d })
+    enc.encode(a); a.close()
+  }
+  await enc.flush(); enc.close()
+  const blob = muxM4a({ sampleRate: buf.sampleRate, channels: 2, asc: asc || new Uint8Array([0x11, 0x90]), samples: as })
+  log(`${src} -> ${out} ${(blob.size / 1e6).toFixed(1)}MB ${buf.duration.toFixed(1)}s`)
+  await fetch('/save?name=' + encodeURIComponent(out), { method: 'POST', body: blob })
+}
+(async () => { await one('music.wav', 'music.m4a'); await one('ambience.wav', 'ambience.m4a'); await fetch('/done', { method: 'POST' }) })().catch((e) => { log('ERR ' + e.stack); fetch('/done', { method: 'POST' }) })
+</script>

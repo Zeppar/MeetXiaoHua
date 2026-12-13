@@ -1,0 +1,348 @@
+<!doctype html>
+<meta charset="utf-8">
+<body style="margin:0;background:#000">
+<canvas id="c" width="1080" height="1920"></canvas>
+<script src="/tools/video/page/mp4mux.js"></script>
+<script src="/tools/video/storyboard.js"></script>
+<script>
+// 视频渲染页：由 make.js 用无头 Chrome 打开。分镜在 storyboard.js，这里只管怎么画、怎么编码
+const W = 1080, H = 1920, FPS = 30
+const SANS = '"Microsoft YaHei","PingFang SC",sans-serif'
+const HAND = '"KaiTi","STKaiti",serif'
+const BUILD = '/tools/video/build/'
+const cv = document.getElementById('c'); const g = cv.getContext('2d')
+const Q = new URLSearchParams(location.search)
+const log = (m) => fetch('/log', { method: 'POST', body: String(m) })
+
+// ---------- 时间轴 ----------
+const chars = (s) => s.replace(/[，。、「」：；！？…\s]/g, '').length
+const lineDur = (s) => s === '|' ? 1.5 : s[0] === '#' ? 2.8 : Math.max(1.8, chars(s) / 3.4 + 0.7)
+let cursor = 0
+const TL = SHOTS.map(([id, v, lines, o = {}]) => {
+  let t = o.lead !== undefined ? o.lead : 0.5
+  const items = lines.map((s) => { const d = lineDur(s); const it = { s, a: t, b: t + d }; t += d; return it }).filter((x) => x.s !== '|')
+  const dur = Math.max(o.min || 0, t + 0.8)
+  const shot = { id, v, items, dur, start: cursor, trans: o.trans || 'fade', rain: o.rain, amb: o.amb }
+  cursor += dur
+  return shot
+})
+const TOTAL = Q.get('cut') ? +Q.get('cut') : cursor
+const TRANS = { fade: 0.6, fast: 0.35, dissolve: 1.6, cut: 0 }
+
+// ---------- 素材 ----------
+const IMG = {}
+const loadImg = (k, src) => new Promise((ok, bad) => { const i = new Image(); i.onload = () => { IMG[k] = i; ok() }; i.onerror = () => bad(new Error('图片打不开：' + src)); i.src = src })
+
+// ---------- 画 ----------
+const ease = (x) => x < 0 ? 0 : x > 1 ? 1 : x * x * (3 - 2 * x)
+function rrect(x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath() }
+function wrap(text, font, maxW) {
+  g.font = font; const out = []; let cur = ''
+  for (const ch of text) { if (g.measureText(cur + ch).width > maxW && cur) { out.push(cur); cur = ch } else cur += ch }
+  if (cur) out.push(cur); return out
+}
+
+function drawPhoto(v, p) {
+  const im = IMG[v.src]; const k = ease(p)
+  const fx = v.from[0] + (v.to[0] - v.from[0]) * k, fy = v.from[1] + (v.to[1] - v.from[1]) * k, z = v.from[2] + (v.to[2] - v.from[2]) * k
+  const s = Math.max(W / im.width, H / im.height) * z // 先铺满，再放大
+  const sw = W / s, sh = H / s
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
+  g.drawImage(im, Math.max(0, Math.min(im.width - sw, fx * im.width - sw / 2)), Math.max(0, Math.min(im.height - sh, fy * im.height - sh / 2)), sw, sh, 0, 0, W, H)
+}
+
+function drawPlaceholder(label) {
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
+  g.save(); g.strokeStyle = 'rgba(255,255,255,0.16)'; g.lineWidth = 3; g.setLineDash([20, 16]); rrect(150, 330, W - 300, 1120, 36); g.stroke(); g.restore()
+  // 「待实拍」小章
+  g.font = `700 34px ${SANS}`; const tag = '待实拍'; const tw = g.measureText(tag).width + 44
+  g.save(); g.translate(W / 2, 760); g.rotate(-0.05); g.strokeStyle = '#f08a4b'; g.lineWidth = 3; rrect(-tw / 2, -30, tw, 60, 10); g.stroke()
+  g.fillStyle = '#f08a4b'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(tag, 0, 2); g.restore()
+  g.fillStyle = '#9d948a'; g.textAlign = 'center'; g.textBaseline = 'middle'
+  const rows = []; label.split('\n').forEach((s, i) => wrap(s, i ? `400 36px ${SANS}` : `600 44px ${SANS}`, 640).forEach((r) => rows.push([r, i])))
+  rows.forEach(([r, i], k) => { g.font = i ? `400 36px ${SANS}` : `600 44px ${SANS}`; g.fillStyle = i ? '#7d756c' : '#b3aaa0'; g.fillText(r, W / 2, 870 + k * 64) })
+}
+
+const PHONE = { w: 665, x: (W - 665) / 2, y: 170 }
+function phoneFrame(drawInside) {
+  const h = PHONE.w * 1624 / 750
+  g.save(); g.shadowColor = 'rgba(255,255,255,0.08)'; g.shadowBlur = 40; rrect(PHONE.x - 10, PHONE.y - 10, PHONE.w + 20, h + 20, 56); g.fillStyle = '#1d1a18'; g.fill(); g.restore()
+  g.save(); rrect(PHONE.x, PHONE.y, PHONE.w, h, 46); g.clip(); drawInside(PHONE.x, PHONE.y, PHONE.w, h); g.restore()
+}
+function note(text) {
+  if (!text) return
+  g.font = `500 30px ${SANS}`; g.fillStyle = 'rgba(255,255,255,0.5)'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, W / 2, 110)
+}
+function drawApp(v, p) {
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
+  const im = IMG[v.src]
+  phoneFrame((x, y, w, h) => {
+    if (v.scroll) {
+      const to = v.scroll[1] === 'auto' ? im.height - 1624 : v.scroll[1] // 'auto' = 滚到底
+      const k = ease((p - 0.15) / 0.6); const off = v.scroll[0] + (to - v.scroll[0]) * k
+      g.drawImage(im, 0, off, 750, 1624, x, y, w, h)
+      if (v.top) g.drawImage(IMG[v.top], 0, 0, 750, 92, x, y, w, 92 * w / 750)
+    } else g.drawImage(im, 0, 0, 750, 1624, x, y, w, h)
+  })
+  note(v.note)
+}
+function drawRoom(v, lt, dur) {
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
+  const seq = v.seq; const step = 1.4; const fade = 0.6
+  phoneFrame((x, y, w, h) => {
+    g.drawImage(IMG['room-' + seq[0]], 0, 0, 750, 1624, x, y, w, h)
+    for (let i = 1; i < seq.length; i++) {
+      const a = ease((lt - (0.5 + (i - 1) * step)) / fade)
+      if (a <= 0) break
+      g.globalAlpha = a; g.drawImage(IMG['room-' + seq[i]], 0, 0, 750, 1624, x, y, w, h); g.globalAlpha = 1
+    }
+  })
+  note('录屏：小程序里的「后山小屋」')
+}
+function drawCard(v, p) {
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
+  const im = IMG[v.src]; const w = 860; const h = im.height * w / im.width; const s = 1 + 0.03 * p
+  g.save(); g.translate(W / 2, 860); g.rotate(-0.025); g.scale(s, s); g.drawImage(im, -w / 2, -h / 2, w, h); g.restore()
+  note('小程序里的猫卡')
+}
+function drawTitle(text, p) {
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
+  g.globalAlpha = ease(p / 0.3); g.fillStyle = '#fdf6ec'; g.font = `400 132px ${HAND}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, W / 2, 900)
+  g.fillStyle = 'rgba(240,138,75,0.9)'; g.fillRect(W / 2 - 60, 1010, 120, 4); g.globalAlpha = 1
+}
+function drawCredits(lines, lt) {
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
+  g.textAlign = 'center'; g.textBaseline = 'middle'
+  lines.forEach((s, i) => {
+    const a = ease((lt - 0.6 - i * 1.6) / 0.8); if (a <= 0) return
+    g.globalAlpha = a; g.fillStyle = i === lines.length - 1 ? '#b9afa4' : '#fdf6ec'
+    g.font = i === lines.length - 1 ? `400 52px ${HAND}` : `400 76px ${HAND}`
+    g.fillText(s, W / 2, 700 + i * 150 + (i === lines.length - 1 ? 40 : 0)); g.globalAlpha = 1
+  })
+}
+
+function drawSubs(shot, lt) {
+  const it = shot.items.find((x) => lt >= x.a && lt < x.b); if (!it) return
+  const a = Math.min(ease((lt - it.a) / 0.18), ease((it.b - lt) / 0.18))
+  const cap = it.s[0] === '#'; const text = cap ? it.s.slice(1) : it.s
+  const font = cap ? `400 70px ${HAND}` : `700 54px ${SANS}`
+  const rows = wrap(text, font, 940)
+  g.save(); g.globalAlpha = a; g.font = font; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round'
+  rows.forEach((r, k) => {
+    const y = 1700 + k * (cap ? 88 : 74) - (rows.length - 1) * 30
+    g.strokeStyle = 'rgba(0,0,0,0.85)'; g.lineWidth = cap ? 10 : 11; g.strokeText(r, W / 2, y)
+    g.fillStyle = cap ? '#fdf6ec' : '#ffffff'; g.fillText(r, W / 2, y)
+  })
+  g.restore()
+}
+
+let SUBS = !Q.get('nosubs'); let MARK = !Q.get('nomark')
+function drawShot(shot, lt) {
+  const v = shot.v; const p = Math.max(0, Math.min(1, lt / shot.dur))
+  if (v.t === 'photo') drawPhoto(v, p)
+  else if (v.t === 'ph') drawPlaceholder(v.label)
+  else if (v.t === 'app') drawApp(v, p)
+  else if (v.t === 'room') drawRoom(v, lt, shot.dur)
+  else if (v.t === 'card') drawCard(v, p)
+  else if (v.t === 'title') drawTitle(v.text, lt)
+  else if (v.t === 'credits') drawCredits(v.lines, lt)
+  else { g.fillStyle = '#000'; g.fillRect(0, 0, W, H) }
+  if (SUBS) drawSubs(shot, lt)
+}
+
+function frameAt(t) {
+  let i = TL.findIndex((s) => t < s.start + s.dur); if (i < 0) i = TL.length - 1
+  const cur = TL[i]; const lt = t - cur.start; const tr = TRANS[cur.trans] || 0
+  if (i > 0 && tr && lt < tr) {
+    const prev = TL[i - 1]; drawShot(prev, prev.dur + lt)
+    g.globalAlpha = ease(lt / tr); drawShot(cur, lt); g.globalAlpha = 1
+  } else drawShot(cur, lt)
+  // 角标：这是样片
+  if (MARK && SETTINGS.mark) { g.font = `500 26px ${SANS}`; g.fillStyle = 'rgba(255,255,255,0.32)'; g.textAlign = 'right'; g.textBaseline = 'top'; g.fillText(SETTINGS.mark, W - 40, 40) }
+}
+
+// ---------- 声音：风声垫底，下雨的镜头加雨声 ----------
+function buildAudio(ctx, t0, out) {
+  const len = ctx.sampleRate * 4; const buf = ctx.createBuffer(1, len, ctx.sampleRate); const d = buf.getChannelData(0)
+  let last = 0; for (let i = 0; i < len; i++) { const w = Math.random() * 2 - 1; d[i] = w; }
+  const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true
+  const dest = out || ctx.createMediaStreamDestination()
+  const chain = (nodes, gain) => { let n = src; nodes.forEach((x) => { n.connect(x); n = x }); const gn = ctx.createGain(); gn.gain.value = gain; n.connect(gn); gn.connect(dest); return gn }
+  const f = (type, freq, q) => { const x = ctx.createBiquadFilter(); x.type = type; x.frequency.value = freq; if (q) x.Q.value = q; return x }
+  const wind = chain([f('lowpass', 380), f('lowpass', 600)], 0)
+  const rain = chain([f('highpass', 1200), f('lowpass', 7500)], 0)
+  const rumble = chain([f('lowpass', 220)], 0)
+  TL.forEach((s) => {
+    const at = t0 + s.start
+    const amb = s.amb === undefined ? 1 : s.amb
+    wind.gain.setTargetAtTime(0.05 * amb, at, 0.5)
+    const r = s.rain === undefined ? null : s.rain
+    if (r !== null) { rain.gain.setTargetAtTime(0.11 * r, at, r ? 0.9 : 1.6); rumble.gain.setTargetAtTime(0.09 * r, at, r ? 0.9 : 1.6) }
+  })
+  wind.gain.setTargetAtTime(0, t0 + TOTAL - 3, 0.8)
+  src.start(t0)
+  return dest.stream
+}
+
+// ---------- 离线逐帧编码（不赶实时，不丢帧） ----------
+async function makeVideoEncoder() {
+  for (const codec of ['avc1.42E02A', 'avc1.4D402A', 'avc1.64002A']) {
+    const c = { codec, width: W, height: H, bitrate: 4500000, bitrateMode: 'variable', framerate: FPS, latencyMode: 'quality', avc: { format: 'avc' } }
+    const r = await VideoEncoder.isConfigSupported(c).catch(() => ({ supported: false }))
+    if (r.supported) return c
+  }
+  throw new Error('no h264 encoder')
+}
+// 单个镜头：不带转场、不带字幕和声音，方便在剪映里逐段替换
+async function encodeClips() {
+  SUBS = false; MARK = false
+  const vcfg = await makeVideoEncoder()
+  const only = Q.get('only') ? Q.get('only').split(',') : null
+  for (let k = 0; k < TL.length; k++) {
+    const shot = TL[k]; if (only && only.indexOf(shot.id) < 0) continue
+    const vs = []; const keys = []; let avcC = null
+    const enc = new VideoEncoder({ output: (chunk, meta) => {
+      if (meta && meta.decoderConfig && meta.decoderConfig.description && !avcC) avcC = new Uint8Array(meta.decoderConfig.description.slice ? meta.decoderConfig.description.slice(0) : meta.decoderConfig.description)
+      const b = new Uint8Array(chunk.byteLength); chunk.copyTo(b); vs.push(b); keys.push(chunk.type === 'key') }, error: (e) => log('VENC ERROR ' + e.message) })
+    enc.configure(vcfg)
+    const N = Math.round(shot.dur * FPS)
+    for (let i = 0; i < N; i++) {
+      g.globalAlpha = 1; drawShot(shot, i / FPS)
+      const f = new VideoFrame(cv, { timestamp: Math.round(i / FPS * 1e6), duration: Math.round(1e6 / FPS) })
+      enc.encode(f, { keyFrame: i % (FPS * 2) === 0 }); f.close()
+      while (enc.encodeQueueSize > 4) await new Promise((r) => enc.addEventListener('dequeue', r, { once: true }))
+    }
+    await enc.flush(); enc.close()
+    const name = 'clips/' + String(k + 1).padStart(2, '0') + '_镜' + shot.id + '.mp4'
+    await save(name, muxMp4({ width: W, height: H, fps: FPS, avcC, samples: vs, keys }, null))
+  }
+}
+// 环境音（风声 + 雨声）导成 WAV
+function wavBlob(buf) {
+  const n = buf.length; const ch = buf.numberOfChannels; const out = new DataView(new ArrayBuffer(44 + n * ch * 2))
+  const ws = (o, s2) => [...s2].forEach((c, i) => out.setUint8(o + i, c.charCodeAt(0)))
+  ws(0, 'RIFF'); out.setUint32(4, 36 + n * ch * 2, true); ws(8, 'WAVE'); ws(12, 'fmt '); out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, ch, true)
+  out.setUint32(24, buf.sampleRate, true); out.setUint32(28, buf.sampleRate * ch * 2, true); out.setUint16(32, ch * 2, true); out.setUint16(34, 16, true); ws(36, 'data'); out.setUint32(40, n * ch * 2, true)
+  const data = [...Array(ch)].map((_, c) => buf.getChannelData(c)); let o = 44
+  for (let i = 0; i < n; i++) for (let c = 0; c < ch; c++) { const v = Math.max(-1, Math.min(1, data[c][i])); out.setInt16(o, v < 0 ? v * 0x8000 : v * 0x7fff, true); o += 2 }
+  return new Blob([out.buffer], { type: 'audio/wav' })
+}
+async function renderAmbience() {
+  const octx = new OfflineAudioContext(2, Math.ceil(48000 * TOTAL), 48000)
+  buildAudio(octx, 0, octx.destination)
+  return octx.startRendering()
+}
+async function encodeOffline() {
+  const t0 = performance.now()
+  const vcfg = await makeVideoEncoder()
+  log('video codec ' + vcfg.codec)
+  const vs = []; const keys = []; let avcC = null; let lastTs = -1; let reorder = 0
+  const enc = new VideoEncoder({
+    output: (chunk, meta) => {
+      if (meta && meta.decoderConfig && meta.decoderConfig.description && !avcC) avcC = new Uint8Array(meta.decoderConfig.description.slice ? meta.decoderConfig.description.slice(0) : meta.decoderConfig.description)
+      const b = new Uint8Array(chunk.byteLength); chunk.copyTo(b); vs.push(b); keys.push(chunk.type === 'key')
+      if (chunk.timestamp < lastTs) reorder++; lastTs = chunk.timestamp
+    },
+    error: (e) => log('VENC ERROR ' + e.message)
+  })
+  enc.configure(vcfg)
+  const N = Math.round(TOTAL * FPS)
+  for (let i = 0; i < N; i++) {
+    const t = i / FPS
+    frameAt(t)
+    const f = new VideoFrame(cv, { timestamp: Math.round(t * 1e6), duration: Math.round(1e6 / FPS) })
+    enc.encode(f, { keyFrame: i % (FPS * 2) === 0 }); f.close()
+    while (enc.encodeQueueSize > 4) await new Promise((r) => enc.addEventListener('dequeue', r, { once: true }))
+    if (i % 900 === 0) log(`frame ${i}/${N} ${((performance.now() - t0) / 1000).toFixed(0)}s`)
+  }
+  await enc.flush(); enc.close()
+  log(`video done ${vs.length} frames, reorder=${reorder}, ${((performance.now() - t0) / 1000).toFixed(0)}s`)
+
+  // 声音：离线渲染风声 / 雨声，再编成 AAC
+  let audio = null
+  const acfg = { codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 }
+  const asup = await AudioEncoder.isConfigSupported(acfg).catch(() => ({ supported: false }))
+  if (asup.supported) {
+    const octx = new OfflineAudioContext(2, Math.ceil(48000 * TOTAL), 48000)
+    buildAudio(octx, 0, octx.destination)
+    if (Q.get('music')) {
+      const ab = await (await fetch(BUILD + Q.get('music'))).arrayBuffer()
+      const mb = await octx.decodeAudioData(ab); const ms = octx.createBufferSource(); ms.buffer = mb
+      const mg = octx.createGain(); mg.gain.value = SETTINGS.musicVolume; ms.connect(mg); mg.connect(octx.destination); ms.start(0)
+      log('music mixed ' + mb.duration.toFixed(1) + 's')
+    }
+    const buf = await octx.startRendering()
+    const as = []; let asc = null
+    const aenc = new AudioEncoder({
+      output: (chunk, meta) => {
+        if (meta && meta.decoderConfig && meta.decoderConfig.description && !asc) asc = new Uint8Array(meta.decoderConfig.description.slice ? meta.decoderConfig.description.slice(0) : meta.decoderConfig.description)
+        const b = new Uint8Array(chunk.byteLength); chunk.copyTo(b); as.push(b)
+      },
+      error: (e) => log('AENC ERROR ' + e.message)
+    })
+    aenc.configure(acfg)
+    const L = buf.getChannelData(0); const R = buf.getChannelData(1); const step = 4800
+    for (let i = 0; i < buf.length; i += step) {
+      const n = Math.min(step, buf.length - i); const data = new Float32Array(n * 2); data.set(L.subarray(i, i + n), 0); data.set(R.subarray(i, i + n), n)
+      const ad = new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: n, numberOfChannels: 2, timestamp: Math.round(i / 48000 * 1e6), data })
+      aenc.encode(ad); ad.close()
+    }
+    await aenc.flush(); aenc.close()
+    audio = { sampleRate: 48000, channels: 2, asc: asc || new Uint8Array([0x11, 0x90]), samples: as }
+    log(`audio done ${as.length} frames, asc=${[...audio.asc].map((x) => x.toString(16)).join(' ')}`)
+  } else log('no AAC encoder, video only')
+
+  const blob = muxMp4({ width: W, height: H, fps: FPS, avcC, samples: vs, keys }, audio)
+  log(`mp4 ${(blob.size / 1e6).toFixed(1)}MB avcC=${avcC ? avcC.length : 0}`)
+  await save(Q.get('out') || 'video.mp4', blob)
+}
+
+
+// ---------- 运行 ----------
+// 图片：IMAGES 里有就用；带扩展名的按 tools/video/ 下的相对路径；其余是 build/shots/ 里的小程序截图
+function imageUrl(key) {
+  if (IMAGES[key]) return IMAGES[key]
+  if (/\.[a-z0-9]+$/i.test(key)) return '/tools/video/' + key
+  return BUILD + 'shots/' + key + '.png'
+}
+function usedImages() {
+  const keys = new Set()
+  TL.forEach(({ v }) => {
+    if (v.src) keys.add(v.src)
+    if (v.top) keys.add(v.top)
+    if (v.t === 'room') v.seq.forEach((n) => keys.add('room-' + n))
+  })
+  return [...keys]
+}
+function describe(v) {
+  if (v.t === 'ph') return '【待实拍】' + v.label.replace(/\n/g, '，')
+  if (v.t === 'photo') return '照片：' + imageUrl(v.src).replace(/^\//, '')
+  if (v.t === 'app') return v.note || ('小程序截图：' + v.src)
+  if (v.t === 'card') return '小程序里的猫卡'
+  if (v.t === 'room') return '小程序「后山小屋」录屏'
+  if (v.t === 'title') return '标题卡「' + v.text + '」'
+  if (v.t === 'credits') return '片尾名字'
+  return '黑屏'
+}
+const save = (name, body) => fetch('/save?name=' + encodeURIComponent(name), { method: 'POST', body })
+
+async function main() {
+  await Promise.all(usedImages().map((k) => loadImg(k, imageUrl(k))))
+  await Promise.all([document.fonts.load(`700 54px ${SANS}`), document.fonts.load(`400 70px ${HAND}`)])
+  log(`总长 ${TOTAL.toFixed(1)} 秒，${TL.length} 个镜头`)
+  await save('timeline.json', JSON.stringify({
+    total: TOTAL, name: SETTINGS.name, chapters: CHAPTERS, music: MUSIC,
+    shots: TL.map((s) => ({ id: s.id, start: +s.start.toFixed(2), dur: +s.dur.toFixed(2), trans: s.trans, desc: describe(s.v),
+      lines: s.items.map((x) => ({ s: x.s, a: +x.a.toFixed(2), b: +x.b.toFixed(2) })) }))
+  }, null, 1))
+  const mode = Q.get('mode')
+  if (mode === 'stills') {
+    for (const ts of (Q.get('t') || '0').split(',')) {
+      frameAt(+ts); await save('stills/' + ts + '.jpg', await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.82)))
+    }
+  } else if (mode === 'clips') await encodeClips()
+  else if (mode === 'ambience') await save('ambience.wav', wavBlob(await renderAmbience()))
+  else if (mode === 'video') await encodeOffline()
+}
+main().catch((e) => log('ERR ' + e.stack)).then(() => fetch('/done', { method: 'POST' }))
+</script>
