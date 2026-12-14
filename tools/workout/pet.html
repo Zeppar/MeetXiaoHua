@@ -1,0 +1,538 @@
+<!doctype html><meta charset="utf-8"><body style="margin:0;background:#222">
+<canvas id="c" width="1080" height="1920" style="height:100vh"></canvas>
+<script src="/tools/video/page/mp4mux.js"></script>
+<script>
+// 《小花跟练 · 桌宠版》演示视频。由 pet.js 用无头 Chrome 打开。
+// 画面：笔记本屏幕右下角的特写。小花蹲在任务栏上打盹，整点醒来，弹出跟练面板带你收腹，练完回去睡觉。
+
+// ================= 文案和谱面（主要改这里） =================
+// 谱面写法同 episodes/：q2 = 收一下（1 拍收、1 拍放），h4 = 收住 3 拍再放 1 拍
+const EP = {
+  file: '小花跟练-桌宠版',
+  title: '小花跟练',
+  tag: '桌宠版',
+  sub: '蹲在电脑桌面上 · 每小时叫你动一动',
+  subEnd: '桌宠版制作中 · 想要的评论区扣「想要」',
+  brand: '电子中药',
+  accent: '#2456E6',
+  wake: ['坐满一小时啦！', '跟我动 60 秒喵～'],
+  lanes: ['收一下', '收住'],
+  lineHint: '方块压线就收紧 · 过了线就放松',
+  doing: { q: '收紧肚子', h: '收住别放', rest: '放松' },
+  say: { q: '收！', h: '收住…', rest: '放～', done: '真棒喵！' },
+  bpm: 100,
+  first: 7.6, // 第一个动作在第几秒
+  levels: [
+    { name: '一收一放', parts: [{ pattern: 'q2', repeat: 10, cue: '跟着小花收肚子' }] },
+    { name: '收住三拍', parts: [
+      { pattern: 'q2 q2 h4', cue: '收两下，再收住三拍' },
+      { pattern: 'q2 q2 h4', cue: '老板来了也别松！' }
+    ] },
+    { name: '提速冲刺', parts: [
+      { bpm: 116, pattern: 'q2', repeat: 6, cue: '提速！跟紧方块' },
+      { bpm: 132, pattern: 'q2', repeat: 8, cue: '最后八个！' }
+    ] }
+  ],
+  toast: { who: '老板', msg: '在吗？方案今晚能给吗' },
+  done: { big: '完成！', fish: '小鱼干 +1', sub: '今日第 3 次 · 下次 16:00' },
+  bye: '一小时后见喵～'
+}
+
+const Q = new URLSearchParams(location.search)
+const W = 1080, H = 1920, FPS = 30
+const SANS = '"Microsoft YaHei","PingFang SC",sans-serif'
+const NUM = 'Bahnschrift,"DIN Alternate","Segoe UI",' + SANS
+const INK = '#151515', GRAY = '#8C897F', FAINT = '#CFCBBF', CARD = '#FBFAF6', AC = EP.accent
+const CAT = { ink: '#2b2622', body: '#a38a70', belly: '#efe4d4', stripe: '#5f4a3a', pink: '#f2a7b5', nose: '#e0607e' } // 小花的毛色，和小程序里的卡通形象一致
+const cv = document.getElementById('c'); const g = cv.getContext('2d')
+const log = (m) => fetch('/log', { method: 'POST', body: String(m) })
+const save = (name, body) => fetch('/save?name=' + encodeURIComponent(name), { method: 'POST', body })
+
+function build() {
+  const b0 = 60 / EP.bpm; const T0 = EP.first
+  let cur = T0; let beatIdx = 0
+  const notes = [], beats = [], cues = [], levels = []
+  for (let k = -2; k < 0; k++) beats.push({ t: T0 + k * b0, i: k, prep: true, level: 0, bpm: EP.bpm })
+  EP.levels.forEach((lv, li) => {
+    const L = { i: li, name: lv.name, start: cur, count: 0 }
+    lv.parts.forEach((p) => {
+      const bpm = p.bpm || EP.bpm; const b = 60 / bpm
+      if (p.cue) cues.push({ t: cur - 0.6, text: p.cue })
+      for (let r = 0; r < (p.repeat || 1); r++) for (const tok of p.pattern.trim().split(/\s+/)) {
+        const n = +tok.slice(1) || (tok[0] === 'h' ? 2 : 1)
+        if (tok !== '-') { notes.push({ t: cur, type: tok[0], beats: n, b, level: li, bpm }); L.count++ }
+        for (let j = 0; j < n; j++) beats.push({ t: cur + j * b, i: beatIdx++, level: li, bpm })
+        cur += n * b
+      }
+    })
+    L.end = cur; levels.push(L)
+  })
+  notes.forEach((n, i) => { n.len = (n.beats - 1) * n.b; n.lane = n.type === 'h' ? 1 : 0; n.i = i })
+  cues[0].t = 0
+  return { T0, END: cur, notes, beats, cues, levels, b0 }
+}
+const C = build()
+const N = C.notes.length, DIGITS = String(N).length
+const b0 = C.b0
+// 故事节点
+const T_WAKE = 1.8, T_BUBBLE = 2.3, T_CLICK = 3.9, T_OPEN = 4.1
+const T_COUNT = C.T0 - 5 * b0, T_GO = C.T0 - 2 * b0
+const T_TOAST = C.levels[1].start + 4.0
+const T_CLOSE = C.END + 3.6, T_SLEEP = C.END + 4.5
+const TOTAL = C.END + 6.8
+
+// ================= 小工具 =================
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x))
+const ease = (x) => { x = clamp(x); return x * x * (3 - 2 * x) }
+const lerp = (a, b, k) => a + (b - a) * k
+const back = (x) => { x = clamp(x); const c = 1.7; return 1 + (c + 1) * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2) } // 弹一下再停
+const hex = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16))
+function mix(c1, c2, k) { const a = hex(c1), b = hex(c2); return `rgb(${a.map((v, i) => Math.round(lerp(v, b[i], clamp(k)))).join(',')})` }
+function rgba(c, a) { return `rgba(${hex(c).join(',')},${a})` }
+function text(s, x, y, font, color, align = 'left', alpha = 1) {
+  g.save(); g.globalAlpha *= alpha; g.font = font; g.fillStyle = color; g.textAlign = align; g.textBaseline = 'alphabetic'; g.fillText(s, x, y); g.restore()
+}
+function rr(x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r) }
+function pill(s, cx, cy, o = {}) {
+  const { font = `600 30px ${SANS}`, padX = 30, h = 62, fill = null, stroke = null, color = INK, lw = 3, scale = 1, alpha = 1, align = 'center' } = o
+  g.save(); g.globalAlpha *= alpha; g.font = font
+  const w = g.measureText(s).width + padX * 2
+  const x0 = align === 'left' ? cx : align === 'right' ? cx - w : cx - w / 2
+  g.translate(x0 + w / 2, cy); g.scale(scale, scale)
+  rr(-w / 2, -h / 2, w, h, h / 2)
+  if (fill) { g.fillStyle = fill; g.fill() }
+  if (stroke) { g.lineWidth = lw; g.strokeStyle = stroke; g.stroke() }
+  g.fillStyle = color; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(s, 0, 2)
+  g.restore()
+  return w
+}
+function shadowed(fn, blur = 40, oy = 14, a = 0.22) { g.save(); g.shadowColor = `rgba(20,25,45,${a})`; g.shadowBlur = blur; g.shadowOffsetY = oy; fn(); g.restore() }
+function lastLE(arr, t) { let r = null; for (const x of arr) { if (x.t <= t + 1e-6) r = x; else break } return r }
+function rnd(i) { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x) }
+
+function stateAt(t) {
+  const last = lastLE(C.notes, t)
+  const count = last ? last.i + 1 : 0
+  const pulse = last ? clamp(1 - (t - last.t) / 0.3) : 0
+  let c = 0
+  if (last) { const d = t - last.t; c = d < last.len ? ease(d / 0.16) : 1 - ease((d - last.len) / 0.22) }
+  const active = !!(last && t - last.t < last.len)
+  const level = t < C.END ? (C.levels.find((l) => t < l.end) || C.levels[C.levels.length - 1]) : null
+  const beat = lastLE(C.beats, t)
+  return { last, count, pulse, c, active, doing: active ? last.type : 'rest', level, bpm: beat ? beat.bpm : EP.bpm, cue: lastLE(C.cues, t) }
+}
+
+// ================= 电脑 =================
+const SCR_W = 1040, SCR_H = 1490, TB_Y = 1410 // 屏幕区域和任务栏顶边
+function wallpaper() {
+  const gr = g.createLinearGradient(0, 0, SCR_W, SCR_H); gr.addColorStop(0, '#AFC3F2'); gr.addColorStop(0.55, '#D5DFF6'); gr.addColorStop(1, '#F1E9E0')
+  g.fillStyle = gr; g.fillRect(0, 0, SCR_W, SCR_H)
+  g.fillStyle = 'rgba(255,255,255,0.28)'; g.beginPath(); g.arc(900, 520, 420, 0, 7); g.fill()
+  g.fillStyle = 'rgba(36,86,230,0.10)'; g.beginPath(); g.arc(160, 1260, 380, 0, 7); g.fill()
+}
+function sheet(t) {
+  const x = -120, y = 350, w = 810, h = 850
+  shadowed(() => { rr(x, y, w, h, 16); g.fillStyle = '#fff'; g.fill() })
+  g.save(); rr(x, y, w, h, 16); g.clip()
+  g.fillStyle = '#F1F1F1'; g.fillRect(x, y, w, 56)
+  text('季度汇总表.xlsx', 28, y + 37, `500 24px ${SANS}`, '#444')
+  text('—    □    ×', x + w - 28, y + 37, `400 24px ${SANS}`, '#777', 'right')
+  g.fillStyle = '#2F7D57'; g.fillRect(x, y + 56, w, 64)
+  ;['开始', '插入', '公式', '数据', '视图'].forEach((s, i) => text(s, 28 + i * 104, y + 98, `${i === 0 ? 700 : 400} 24px ${SANS}`, '#fff', 'left', i === 0 ? 1 : 0.8))
+  g.fillStyle = '#FAFAFA'; g.fillRect(x, y + 120, w, 46)
+  const gx = -60, gy = y + 166, cw = 150, rh = 52
+  // 正在打字的格子：不耽误干活
+  const step = Math.floor(t / 1.1); const ar = 2 + (step % 9); const ac = 2 + (Math.floor(step / 9) % 2)
+  const typed = String(1000 + Math.floor(rnd(step + 3) * 8999)).slice(0, 1 + Math.min(3, Math.floor((t / 1.1 - step) * 6)))
+  text('fx   ' + typed, 28, y + 152, `400 22px ${NUM}`, '#555')
+  g.fillStyle = '#F1F1F1'; g.fillRect(x, gy, w, 40); g.fillRect(x, gy, 60, h)
+  g.strokeStyle = '#E3E3E3'; g.lineWidth = 1.5
+  for (let c = 0; c <= 5; c++) { const lx = gx + c * cw; g.beginPath(); g.moveTo(lx, gy); g.lineTo(lx, y + h); g.stroke(); if (c < 5) text('DEFGH'[c], lx + cw / 2, gy + 28, `400 20px ${NUM}`, '#888', 'center') }
+  const HEAD = ['', '一月', '二月', '三月', '合计']
+  for (let r = 0; r < 13; r++) {
+    const ly = gy + 40 + r * rh; g.beginPath(); g.moveTo(x, ly); g.lineTo(x + w, ly); g.stroke()
+    for (let c = 1; c < 5; c++) {
+      const cx = gx + c * cw
+      if (r === 0) { text(HEAD[c], cx + cw - 14, ly + 35, `700 22px ${SANS}`, '#333', 'right'); continue }
+      const isActive = r === ar && c === ac
+      const v = isActive ? typed : (r > ar && c === ac && Math.floor(step / 9) % 2 === Math.floor(step / 9) % 2 && r > ar ? '' : String(1000 + Math.floor(rnd(r * 7 + c * 13) * 8999)))
+      text(v, cx + cw - 14, ly + 35, `400 22px ${NUM}`, c === 4 ? '#2F7D57' : '#444', 'right')
+      if (isActive) { g.save(); g.strokeStyle = '#2F7D57'; g.lineWidth = 4; g.strokeRect(cx + 1, ly + 1, cw - 2, rh - 2); g.restore() }
+    }
+  }
+  g.restore()
+}
+function taskbar(t) {
+  g.fillStyle = 'rgba(22,26,36,0.86)'; g.fillRect(0, TB_Y, SCR_W, SCR_H - TB_Y)
+  ;['#4C8DF6', '#2F7D57', '#F2B13B', '#E8674A'].forEach((c, i) => {
+    rr(36 + i * 82, TB_Y + 17, 46, 46, 12); g.fillStyle = c; g.fill()
+    if (i === 1) { g.fillStyle = '#fff'; rr(36 + i * 82 + 13, TB_Y + 69, 20, 4, 2); g.fill() }
+  })
+  const clock = t < T_WAKE ? '14:59' : t < C.END ? '15:00' : '15:01'
+  text(clock, 1010, TB_Y + 38, `600 26px ${NUM}`, '#fff', 'right')
+  text('2026/12/14', 1010, TB_Y + 64, `400 18px ${NUM}`, 'rgba(255,255,255,0.7)', 'right')
+}
+function laptop() {
+  // 屏幕右边框和下边框，下面是键盘
+  g.fillStyle = '#1C1C20'; g.fillRect(SCR_W, 0, W - SCR_W, SCR_H + 55); g.fillRect(0, SCR_H, W, 55)
+  g.fillStyle = '#2A2A30'; g.fillRect(0, SCR_H + 40, W, 15)
+  const gr = g.createLinearGradient(0, SCR_H + 55, 0, H); gr.addColorStop(0, '#C9C6BC'); gr.addColorStop(0.08, '#DAD7CE'); gr.addColorStop(1, '#CFCCC2')
+  g.fillStyle = gr; g.fillRect(0, SCR_H + 55, W, H - SCR_H - 55)
+  for (let r = 0; r < 4; r++) for (let k = 0; k < 13; k++) {
+    const kx = -36 + r * 22 + k * 90, ky = 1590 + r * 78
+    rr(kx, ky + 4, 78, 62, 12); g.fillStyle = '#B9B6AC'; g.fill()
+    rr(kx, ky, 78, 62, 12); g.fillStyle = '#ECE9E1'; g.fill()
+  }
+}
+function banner(t) {
+  shadowed(() => { rr(40, 150, 960, 152, 30); g.fillStyle = 'rgba(255,255,255,0.96)'; g.fill() }, 30, 10, 0.18)
+  g.font = `800 58px ${SANS}`; const tw = g.measureText(EP.title).width
+  text(EP.title, 76, 226, `800 58px ${SANS}`, INK)
+  pill(EP.tag, 76 + tw + 20, 205, { font: `700 30px ${SANS}`, fill: AC, color: '#fff', h: 54, padX: 22, align: 'left' })
+  const k = ease((t - T_CLOSE) / 0.4)
+  text(EP.sub, 78, 276, `400 30px ${SANS}`, '#6B6860', 'left', 1 - k)
+  text(EP.subEnd, 78, 276, `600 30px ${SANS}`, AC, 'left', k)
+}
+function cursor(x, y, click) {
+  if (click > 0) { g.save(); g.globalAlpha = click; g.strokeStyle = AC; g.lineWidth = 5; g.beginPath(); g.arc(x, y, 14 + 34 * (1 - click), 0, 7); g.stroke(); g.restore() }
+  g.save(); g.translate(x, y); g.beginPath(); g.moveTo(0, 0); g.lineTo(0, 40); g.lineTo(11, 30); g.lineTo(19, 47); g.lineTo(26, 44); g.lineTo(18, 27); g.lineTo(32, 27); g.closePath()
+  g.fillStyle = '#fff'; g.strokeStyle = '#111'; g.lineWidth = 3; g.lineJoin = 'round'; g.fill(); g.stroke(); g.restore()
+}
+
+// ================= 小花（形状取自小程序的卡通形象，这里拆开画，方便动） =================
+// o: { w 身体宽度（1 正常，<1 收腹，>1 放松摊开）, lift 身体拔高多少, eyes: smile|sleep|open|squeeze, tail 尾巴摆动角度, hop 跳起高度, mouth 张嘴 }
+function cat(cx, baseY, s, o = {}) {
+  const { w = 1, lift = 0, eyes = 'smile', tail = 0, hop = 0, mouth = 0 } = o
+  g.save(); g.translate(cx - 70 * s, baseY - 134 * s - hop); g.scale(s, s)
+  g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = CAT.ink; g.lineWidth = 3.2
+  const top = 76 - lift, X = (d) => 70 + d * w
+  // 尾巴
+  g.save(); g.translate(X(26), 122); g.rotate(tail); const tp = new Path2D('M0 0 C26 0 32 -30 14 -38')
+  g.lineWidth = 12; g.stroke(tp); g.strokeStyle = CAT.body; g.lineWidth = 6; g.stroke(tp); g.restore()
+  // 身体和肚皮
+  g.beginPath(); g.moveTo(X(-32), 132); g.bezierCurveTo(X(-36), 98, X(-22), top, 70, top); g.bezierCurveTo(X(22), top, X(36), 98, X(32), 132); g.closePath()
+  g.fillStyle = CAT.body; g.fill(); g.stroke()
+  const bw = w * w // 肚皮比身体变化更明显
+  g.beginPath(); g.moveTo(70 - 16 * bw, 132); g.bezierCurveTo(70 - 18 * bw, 108, 70 - 10 * bw, top + 18, 70, top + 18); g.bezierCurveTo(70 + 10 * bw, top + 18, 70 + 18 * bw, 108, 70 + 16 * bw, 132); g.closePath()
+  g.fillStyle = CAT.belly; g.fill()
+  g.save(); g.strokeStyle = CAT.stripe; g.lineWidth = 3
+  g.beginPath(); g.moveTo(X(-27), 96); g.lineTo(X(-27) + 9, 100); g.moveTo(X(-29), 108); g.lineTo(X(-29) + 9, 111); g.moveTo(X(27), 96); g.lineTo(X(27) - 9, 100); g.moveTo(X(29), 108); g.lineTo(X(29) - 9, 111); g.stroke(); g.restore()
+  ;[-14, 14].forEach((d) => { g.beginPath(); g.ellipse(70 + d, 131, 9, 6, 0, 0, 7); g.fillStyle = CAT.belly; g.fill(); g.stroke() })
+  // 头
+  g.translate(70, 58 - lift)
+  ;[1, -1].forEach((sx) => { g.save(); g.scale(sx, 1); g.fillStyle = CAT.body; const e = new Path2D('M-26 -8 L-30 -40 L-6 -22 Z'); g.fill(e); g.stroke(e); g.fillStyle = CAT.pink; g.fill(new Path2D('M-24 -14 L-26 -32 L-13 -21 Z')); g.restore() })
+  g.beginPath(); g.ellipse(0, 0, 32, 27, 0, 0, 7); g.fillStyle = CAT.body; g.fill(); g.stroke()
+  g.save(); g.strokeStyle = CAT.stripe; g.lineWidth = 3; g.stroke(new Path2D('M0 -26 v9 M-8 -24 l2 7 M8 -24 l-2 7')); g.lineWidth = 2.6; g.stroke(new Path2D('M-29 -2 l6 2 M29 -2 l-6 2')); g.restore()
+  g.beginPath(); g.ellipse(0, 10, 17.9, 13, 0, 0, 7); g.fillStyle = CAT.belly; g.fill()
+  if (eyes === 'open') { [-11, 11].forEach((d) => { g.beginPath(); g.arc(d, -1, 4, 0, 7); g.fillStyle = CAT.ink; g.fill(); g.beginPath(); g.arc(d + 1.3, -2.3, 1.2, 0, 7); g.fillStyle = '#fff'; g.fill() }) }
+  else g.stroke(new Path2D({ smile: 'M-15 0 q4 -5 8 0 M7 0 q4 -5 8 0', sleep: 'M-15 -2 q4 4 8 0 M7 -2 q4 4 8 0', squeeze: 'M-16 -4 l8 3 l-8 3 M16 -4 l-8 3 l8 3' }[eyes]))
+  g.save(); g.lineWidth = 2.2; g.fillStyle = CAT.nose; const nose = new Path2D('M-3 7 h6 l-3 3.4 z'); g.fill(nose); g.stroke(nose); g.restore()
+  if (mouth > 0.1) { g.beginPath(); g.ellipse(0, 14.5, 4.2, 4.4 * mouth, 0, 0, 7); g.fillStyle = '#c2475f'; g.fill(); g.save(); g.lineWidth = 2.2; g.stroke(); g.restore() }
+  else { g.save(); g.lineWidth = 2.4; g.stroke(new Path2D('M0 10.4 q-3 4 -7 2 M0 10.4 q3 4 7 2')); g.restore() }
+  g.save(); g.lineWidth = 2; g.stroke(new Path2D('M-24 8 l-12 -2 M-24 13 l-12 2 M24 8 l12 -2 M24 13 l12 2')); g.restore()
+  g.globalAlpha = 0.8; g.fillStyle = CAT.pink; [-17.9, 17.9].forEach((d) => { g.beginPath(); g.arc(d, 10, 4.5, 0, 7); g.fill() })
+  g.restore()
+}
+function bubble(x, y, w, h, tailX, tailDir, alpha, scale, originX, originY, body) {
+  // 白色对话框，尾巴朝下（tailDir='down'）或朝右
+  g.save(); g.globalAlpha *= alpha; g.translate(originX, originY); g.scale(scale, scale); g.translate(-originX, -originY)
+  shadowed(() => {
+    g.beginPath(); g.roundRect(x, y, w, h, 28)
+    if (tailDir === 'down') { g.moveTo(tailX - 20, y + h - 1); g.lineTo(tailX, y + h + 26); g.lineTo(tailX + 20, y + h - 1) }
+    else { g.moveTo(x + w - 1, tailX - 16); g.lineTo(x + w + 24, tailX); g.lineTo(x + w - 1, tailX + 16) }
+    g.fillStyle = '#fff'; g.fill()
+  }, 30, 10, 0.2)
+  body(); g.restore()
+}
+
+// ================= 跟练面板 =================
+const PX = 410, PY = 410, PW = 600, PH = 675
+const LANE_CX = [PX + 160, PX + 440], LANE_W = 220, LANE_TOP = PY + 352, LINE_Y = PY + 612
+const SPEED = (LINE_Y - LANE_TOP) / (4 * b0)
+function panel(t, s, k) {
+  if (k <= 0) return
+  g.save(); g.globalAlpha = clamp(k * 1.6); g.translate(820, TB_Y - 300); g.scale(0.4 + 0.6 * back(k), 0.4 + 0.6 * back(k)); g.translate(-820, -(TB_Y - 300))
+  shadowed(() => { rr(PX, PY, PW, PH, 36); g.fillStyle = CARD; g.fill() }, 60, 22, 0.28)
+  text(EP.title, PX + 32, PY + 58, `800 32px ${SANS}`, INK)
+  pill(EP.tag, PX + 176, PY + 47, { font: `700 22px ${SANS}`, fill: AC, color: '#fff', h: 40, padX: 16, align: 'left' })
+  text('—    ×', PX + PW - 32, PY + 56, `400 26px ${SANS}`, GRAY, 'right')
+  const over = t >= C.END
+  g.fillStyle = FAINT; g.fillRect(PX + 32, PY + 86, PW - 64, 4)
+  g.fillStyle = INK; g.fillRect(PX + 32, PY + 85, (PW - 64) * clamp((t - C.T0) / (C.END - C.T0)), 6)
+  C.levels.slice(0, -1).forEach((l) => g.fillRect(PX + 32 + (PW - 64) * ((l.end - C.T0) / (C.END - C.T0)) - 2, PY + 79, 4, 18))
+  // 关卡、计数
+  const lv = s.level || C.levels[C.levels.length - 1]
+  text(`第${lv.i + 1}关 · ${lv.name}`, PX + 32, PY + 138, `600 26px ${SANS}`, t - lv.start < 0.9 && t >= lv.start && lv.i > 0 ? AC : '#55524B')
+  text(s.bpm + ' BPM', PX + PW - 32, PY + 138, `600 24px ${NUM}`, GRAY, 'right')
+  const num = String(s.count).padStart(DIGITS, '0')
+  g.font = `700 116px ${NUM}`; const nw = g.measureText(num).width
+  g.save(); g.translate(PX + 32 + nw / 2, PY + 196); g.scale(1 + 0.07 * s.pulse, 1 + 0.07 * s.pulse)
+  g.font = `700 116px ${NUM}`; g.fillStyle = over ? AC : mix(INK, AC, s.pulse * 1.6); g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(num, 0, 6); g.restore()
+  text('/' + N, PX + 32 + nw + 12, PY + 232, `500 34px ${NUM}`, GRAY)
+  text('跟着做', PX + PW - 32, PY + 180, `400 22px ${SANS}`, GRAY, 'right')
+  text(over ? EP.doing.rest : EP.doing[s.doing], PX + PW - 32, PY + 230, `700 40px ${SANS}`, over ? INK : mix(INK, AC, s.c), 'right')
+
+  const laneA = (1 - ease((t - C.END) / 0.3))
+  if (laneA > 0) {
+    g.save(); g.globalAlpha *= laneA
+    const counting = t < T_GO
+    if (s.cue && !counting) { const d = t - Math.max(s.cue.t, T_GO); pill(s.cue.text, PX + PW / 2, PY + 286, { font: `700 26px ${SANS}`, stroke: AC, fill: mix('#FFFFFF', AC, 0.1 + 0.25 * clamp(1 - d / 0.6)), color: INK, h: 54, padX: 26, lw: 2.5, scale: 1 + 0.14 * clamp(1 - d / 0.22) }) }
+    if (counting) pill('准备，坐直', PX + PW / 2, PY + 286, { font: `700 26px ${SANS}`, stroke: FAINT, fill: '#fff', color: GRAY, h: 54, padX: 26, lw: 2.5 })
+    g.save(); if (counting) g.globalAlpha *= 0.35
+    LANE_CX.forEach((cx, li) => {
+      const hot = s.last && s.last.lane === li ? (s.active ? 1 : s.pulse) : 0
+      text(EP.lanes[li], cx, PY + 338, `600 24px ${SANS}`, mix(INK, AC, hot), 'center')
+      rr(cx - LANE_W / 2, LANE_TOP, LANE_W, LINE_Y - LANE_TOP + 24, 16); g.fillStyle = mix('#F1EFE8', AC, 0.1 * hot); g.fill()
+    })
+    g.save(); g.beginPath(); LANE_CX.forEach((cx) => g.rect(cx - LANE_W / 2 - 30, LANE_TOP, LANE_W + 60, LINE_Y - LANE_TOP + 30)); g.clip()
+    for (const n of C.notes) {
+      const cx = LANE_CX[n.lane]; const bw = LANE_W - 40
+      const bottom = LINE_Y - (n.t - t) * SPEED
+      if (bottom < LANE_TOP) break
+      if (t >= n.t + n.len) continue
+      const act = t >= n.t; const b = Math.min(bottom, LINE_Y); const top = Math.max(LANE_TOP, bottom - n.len * SPEED)
+      if (b - top < 2) continue
+      g.save(); g.globalAlpha *= clamp((bottom - LANE_TOP) / 50)
+      rr(cx - bw / 2, top, bw, b - top, 12); g.fillStyle = act ? AC : INK; g.fill()
+      if (n.type === 'h' && !act && b - top > 50) text('收住', cx, (top + b) / 2 + 9, `600 24px ${SANS}`, '#fff', 'center')
+      g.restore()
+    }
+    g.restore()
+    LANE_CX.forEach((cx, li) => {
+      const hot = s.last && s.last.lane === li ? (s.active ? 0.85 : s.pulse) : 0
+      if (hot > 0) { const gr = g.createRadialGradient(cx, LINE_Y, 0, cx, LINE_Y, 130); gr.addColorStop(0, rgba(AC, 0.55 * hot)); gr.addColorStop(1, rgba(AC, 0)); g.save(); g.translate(cx, LINE_Y); g.scale(1, 0.32); g.translate(-cx, -LINE_Y); g.fillStyle = gr; g.fillRect(cx - 140, LINE_Y - 140, 280, 280); g.restore() }
+    })
+    g.strokeStyle = s.active ? AC : mix(INK, AC, s.pulse); g.lineWidth = 5; g.lineCap = 'round'
+    g.beginPath(); g.moveTo(PX + 34, LINE_Y - 14); g.lineTo(PX + 34, LINE_Y); g.lineTo(PX + PW - 34, LINE_Y); g.lineTo(PX + PW - 34, LINE_Y - 14); g.stroke()
+    g.restore()
+    text(EP.lineHint, PX + PW / 2, PY + 652, `400 22px ${SANS}`, GRAY, 'center')
+    if (counting && t >= T_COUNT) { // 3、2、1
+      const kk = (t - T_COUNT) / b0; const n = 3 - Math.min(2, Math.floor(kk)); const f = kk - Math.floor(Math.min(2, kk))
+      g.save(); g.translate(PX + PW / 2, PY + 480); const pop = 1 + 0.3 * clamp(1 - f / 0.25); g.scale(pop, pop)
+      g.beginPath(); g.arc(0, 0, 86, 0, 7); g.fillStyle = '#fff'; g.fill(); g.lineWidth = 7; g.strokeStyle = INK; g.stroke()
+      g.font = `800 110px ${NUM}`; g.fillStyle = INK; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(n), 0, 8); g.restore()
+    }
+    g.restore()
+  }
+  if (over) { // 完成
+    const a = ease((t - C.END - 0.15) / 0.35)
+    g.save(); g.globalAlpha *= a
+    const pop = 1 + 0.15 * clamp(1 - (t - C.END - 0.15) / 0.4)
+    g.save(); g.translate(PX + PW / 2, PY + 400); g.scale(pop, pop); text(`${N} / ${N} ${EP.done.big}`, 0, 0, `800 62px ${SANS}`, INK, 'center'); g.restore()
+    pill(EP.done.fish, PX + PW / 2, PY + 486, { font: `700 30px ${SANS}`, stroke: AC, fill: rgba(AC, 0.1), color: INK, h: 64, padX: 32 })
+    text(EP.done.sub, PX + PW / 2, PY + 570, `400 26px ${SANS}`, GRAY, 'center')
+    g.restore()
+  }
+  g.restore()
+}
+
+// ================= 每一帧 =================
+function frameAt(t) {
+  const s = stateAt(t)
+  wallpaper(); sheet(t); taskbar(t)
+
+  // 面板开合、小花大小
+  const open = t < T_CLOSE ? clamp((t - T_OPEN) / 0.45) : 1 - ease((t - T_CLOSE) / 0.35)
+  const big = ease(open)
+  const catX = lerp(880, 805, big), catS = lerp(1.5, 2.15, big)
+
+  // 通知：老板来消息
+  const tk = clamp((t - T_TOAST) / 0.35) * (1 - ease((t - T_TOAST - 3.6) / 0.35))
+  if (tk > 0) {
+    g.save(); g.translate((1 - back(tk)) * 460, 0); g.globalAlpha = clamp(tk * 2)
+    shadowed(() => { rr(590, 316, 430, 84, 20); g.fillStyle = 'rgba(255,255,255,0.97)'; g.fill() }, 30, 10, 0.22)
+    g.beginPath(); g.arc(636, 358, 26, 0, 7); g.fillStyle = '#E8674A'; g.fill(); text(EP.toast.who[0], 636, 368, `700 26px ${SANS}`, '#fff', 'center')
+    text(EP.toast.who, 676, 350, `700 24px ${SANS}`, INK); text(EP.toast.msg, 676, 382, `400 22px ${SANS}`, '#55524B')
+    g.restore()
+  }
+  panel(t, s, open)
+
+  // 小花
+  const working = t >= T_GO && t < C.END
+  let o
+  if (t < T_WAKE || t >= T_SLEEP) o = { w: 1.14 + 0.02 * Math.sin(t * 2.2), lift: -15 + 1.2 * Math.sin(t * 2.2), eyes: 'sleep' } // 打盹：摊成一团，慢慢呼吸
+  else if (t < T_OPEN) { const d = t - T_WAKE; o = { w: 1, lift: 2, eyes: 'open', hop: 46 * Math.max(0, Math.sin(clamp(d / 0.45) * Math.PI)), tail: 0.25 * Math.sin(t * 9), mouth: d < 0.7 ? 1 : 0 } }
+  else if (working) o = { w: lerp(1.1, 0.82, s.c), lift: lerp(-2, 10, s.c), eyes: s.c > 0.5 ? 'squeeze' : 'smile', tail: 0.18 * Math.sin(t * 5) }
+  else if (t >= C.END && t < T_CLOSE) { const d = t - C.END; o = { w: 1, lift: 3, eyes: 'smile', hop: 34 * Math.abs(Math.sin(d * 6.5)) * clamp(1 - d / 2.4), tail: 0.35 * Math.sin(t * 10), mouth: d < 1.2 ? 0.9 : 0 } }
+  else o = { w: 1.02, lift: 0, eyes: t < T_GO ? 'open' : 'smile', tail: 0.2 * Math.sin(t * 6) }
+  cat(catX, TB_Y + 4, catS, o)
+  if (t < T_WAKE || t >= T_SLEEP) { // zzz
+    const zt = t < T_WAKE ? t : t - T_SLEEP
+    for (let i = 0; i < 3; i++) { const p = ((zt * 0.55 + i * 0.33) % 1); text('z', 950 + p * 34 + i * 4, 1235 - p * 70, `700 ${24 + p * 24}px ${NUM}`, '#3E4F86', 'left', Math.sin(p * Math.PI) * 0.95) }
+  }
+  if (t >= T_WAKE && t < T_WAKE + 0.8) { const p = (t - T_WAKE) / 0.8; text('!', 970, 1205 - 12 * Math.sin(p * Math.PI), `800 70px ${NUM}`, '#F2B13B', 'center', 1 - ease((p - 0.7) / 0.3)) }
+
+  // 叫你起来的对话框
+  const bk = clamp((t - T_BUBBLE) / 0.3) * (1 - ease((t - T_CLICK - 0.12) / 0.2))
+  if (bk > 0) {
+    bubble(500, 905, 520, 262, 880, 'down', clamp(bk * 2), 0.5 + 0.5 * back(bk), 880, 1190, () => {
+      text(EP.wake[0], 540, 978, `800 40px ${SANS}`, INK); text(EP.wake[1], 540, 1030, `400 32px ${SANS}`, '#55524B')
+      const pressed = t >= T_CLICK ? 0.94 : 1
+      pill('开始', 640, 1108, { font: `700 30px ${SANS}`, fill: AC, color: '#fff', h: 68, padX: 54, scale: pressed })
+      pill('等会儿', 860, 1108, { font: `600 30px ${SANS}`, fill: '#ECEAE3', color: '#77746C', h: 68, padX: 40 })
+    })
+  }
+  // 跟练时小花嘴边的小气泡：收！/ 放～
+  if ((working || (t >= C.END && t < T_CLOSE)) && open >= 1) {
+    const done = t >= C.END
+    const say = done ? (t - C.END > 1.8 ? EP.bye : EP.say.done) : EP.say[s.doing]
+    g.font = `800 ${done ? 30 : 44}px ${SANS}`; const bw = Math.max(150, g.measureText(say).width + 56)
+    const bx = 628 - bw
+    bubble(bx, 1150, bw, 92, 1196, 'right', 1, 1 + (done ? 0 : 0.08 * s.pulse), 628, 1196, () => {
+      text(say, bx + bw / 2, done ? 1207 : 1212, `800 ${done ? 30 : 44}px ${SANS}`, !done && s.doing !== 'rest' ? AC : INK, 'center')
+    })
+  }
+  // 鼠标：从表格挪过去点「开始」，再回去接着干活
+  let mx = 300, my = 820, click = 0
+  if (t >= T_BUBBLE + 0.3 && t < T_CLICK) { const k = ease((t - T_BUBBLE - 0.3) / (T_CLICK - T_BUBBLE - 0.45)); mx = lerp(300, 648, k); my = lerp(820, 1112, k) - 60 * Math.sin(k * Math.PI) }
+  else if (t >= T_CLICK) { const k = ease((t - T_CLICK - 0.35) / 0.9); mx = lerp(648, 250, k); my = lerp(1112, 900, k); click = clamp(1 - (t - T_CLICK) / 0.4) }
+  cursor(mx, my, click)
+
+  banner(t); laptop()
+  if (EP.brand) pill(EP.brand, 990, 1858, { font: `800 44px ${SANS}`, fill: INK, color: '#fff', h: 84, padX: 34, align: 'right' })
+}
+
+// ================= 声音：鼓、贝斯、拨弦是程序合成的，猫叫用 video-drafts/声音/ 里的录音 =================
+const CHORDS = [
+  { bass: 65.41, tones: [523.25, 659.25, 783.99] }, { bass: 98.0, tones: [493.88, 587.33, 783.99] },
+  { bass: 110.0, tones: [440.0, 523.25, 659.25] }, { bass: 87.31, tones: [440.0, 523.25, 698.46] }
+]
+const MEOW = '候选猫叫1_大佬猫下山找吃的_9.4秒'
+async function renderAudio() {
+  const sr = 48000
+  const ac = new OfflineAudioContext(2, Math.ceil(sr * TOTAL), sr)
+  const comp = ac.createDynamicsCompressor(); comp.threshold.value = -16; comp.ratio.value = 4; comp.attack.value = 0.005; comp.release.value = 0.12
+  const master = ac.createGain(); master.gain.value = 0.85; master.connect(comp); comp.connect(ac.destination)
+  const noise = ac.createBuffer(1, sr, sr); { const d = noise.getChannelData(0); for (let i = 0; i < sr; i++) d[i] = Math.random() * 2 - 1 }
+  const env = (node, t, v, dur, attack = 0.004) => { const gn = ac.createGain(); gn.gain.setValueAtTime(0.0001, t); gn.gain.exponentialRampToValueAtTime(v, t + attack); gn.gain.exponentialRampToValueAtTime(0.0001, t + dur); node.connect(gn); gn.connect(master); return gn }
+  const osc = (type, f, t, dur) => { const o = ac.createOscillator(); o.type = type; o.frequency.setValueAtTime(f, t); o.start(t); o.stop(t + dur + 0.05); return o }
+  const kick = (t, v) => { const o = osc('sine', 150, t, 0.3); o.frequency.exponentialRampToValueAtTime(46, t + 0.12); env(o, t, v, 0.26) }
+  const nz = (t, v, dur, type, f, q = 0.8) => { const s = ac.createBufferSource(); s.buffer = noise; const fl = ac.createBiquadFilter(); fl.type = type; fl.frequency.value = f; fl.Q.value = q; s.connect(fl); s.start(t, Math.random() * 0.5, dur + 0.05); env(fl, t, v, dur, 0.002) }
+  const hat = (t, v) => nz(t, v, 0.05, 'highpass', 7500)
+  const snare = (t, v) => { nz(t, v, 0.14, 'bandpass', 1900, 0.7); env(osc('triangle', 190, t, 0.1), t, v * 0.5, 0.09) }
+  const tick = (t, f, v, dur = 0.07) => env(osc('sine', f, t, dur + 0.01), t, v, dur, 0.002)
+  const pluck = (t, f, v, dur) => {
+    const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(5200, t); lp.frequency.exponentialRampToValueAtTime(1100, t + dur)
+    osc('triangle', f, t, dur).connect(lp); const o2 = osc('sine', f * 2, t, dur); const g2 = ac.createGain(); g2.gain.value = 0.3; o2.connect(g2); g2.connect(lp); env(lp, t, v, dur, 0.004)
+  }
+  const pad = (t, f, v, dur) => {
+    const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1500
+    ;[-6, 6].forEach((dt) => { const o = osc('sawtooth', f, t, dur + 0.2); o.detune.value = dt; o.connect(lp) }); osc('sine', f / 2, t, dur + 0.2).connect(lp)
+    const gn = ac.createGain(); gn.gain.setValueAtTime(0.0001, t); gn.gain.exponentialRampToValueAtTime(v, t + 0.03); gn.gain.setValueAtTime(v, t + dur); gn.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.16); lp.connect(gn); gn.connect(master)
+  }
+  const bass = (t, f, v, dur) => { const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 420; osc('sawtooth', f, t, dur).connect(lp); osc('sine', f, t, dur).connect(lp); env(lp, t, v, dur, 0.006) }
+  const sweep = (t, dur, v) => { const s = ac.createBufferSource(); s.buffer = noise; s.loop = true; const fl = ac.createBiquadFilter(); fl.type = 'bandpass'; fl.Q.value = 1.4; fl.frequency.setValueAtTime(500, t); fl.frequency.exponentialRampToValueAtTime(7000, t + dur); s.connect(fl); s.start(t); s.stop(t + dur + 0.05)
+    const gn = ac.createGain(); gn.gain.setValueAtTime(0.0001, t); gn.gain.exponentialRampToValueAtTime(v, t + dur); gn.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.04); fl.connect(gn); gn.connect(master) }
+  const glide = (t, f0, f1, v, dur) => { const o = osc('sine', f0, t, dur); o.frequency.exponentialRampToValueAtTime(f1, t + dur); env(o, t, v, dur + 0.05, 0.01) }
+
+  // 开头：敲键盘的声音
+  for (let i = 0, t = 0.15; t < T_WAKE - 0.1; i++, t += 0.11 + rnd(i) * 0.16) nz(t, 0.1 + 0.06 * rnd(i + 9), 0.03, 'bandpass', 2400 + 1400 * rnd(i + 5), 1.2)
+  // 整点提醒、点按钮、面板弹出
+  tick(T_WAKE, 1046.5, 0.4, 0.18); tick(T_WAKE + 0.14, 1568, 0.4, 0.3)
+  nz(T_CLICK, 0.35, 0.03, 'bandpass', 3000, 1.5)
+  glide(T_OPEN, 320, 960, 0.3, 0.16)
+  tick(T_TOAST, 880, 0.3, 0.14); tick(T_TOAST + 0.13, 1174.7, 0.3, 0.22)
+  glide(T_CLOSE, 900, 300, 0.25, 0.18)
+  // 猫叫：取录音里最响的那一声
+  try {
+    const mb = await ac.decodeAudioData(await (await fetch('/video-drafts/声音/' + encodeURIComponent(MEOW) + '.wav')).arrayBuffer())
+    const d = mb.getChannelData(0); let pi = 0, pk = 0; for (let i = 0; i < d.length; i++) { const a = Math.abs(d[i]); if (a > pk) { pk = a; pi = i } }
+    const meow = (t, v) => { const s = ac.createBufferSource(); s.buffer = mb; const off = Math.max(0, pi / mb.sampleRate - 0.3); const gn = ac.createGain(); gn.gain.setValueAtTime(0.0001, t); gn.gain.exponentialRampToValueAtTime(v / Math.max(0.2, pk), t + 0.05); gn.gain.setValueAtTime(v / Math.max(0.2, pk), t + 0.9); gn.gain.exponentialRampToValueAtTime(0.0001, t + 1.25); s.connect(gn); gn.connect(master); s.start(t, off, 1.3) }
+    meow(T_WAKE + 0.1, 0.55); meow(C.END + 0.55, 0.45)
+  } catch (e) { log('猫叫没加载上：' + e.message) }
+
+  // 倒计时 3、2、1 + 两拍预备
+  for (let k = 5; k >= 3; k--) tick(C.T0 - k * b0, 880, 0.5)
+  tick(C.T0 - 2 * b0, 1320, 0.55); tick(C.T0 - b0, 1320, 0.4)
+  C.beats.forEach((b, k) => {
+    const next = C.beats[k + 1]; const len = (next ? next.t : C.END) - b.t
+    if (b.prep) { kick(b.t, 0.5); return }
+    const ch = CHORDS[Math.floor(b.i / 4) % 4]
+    kick(b.t, 0.6); bass(b.t, ch.bass * (b.i % 2 ? 2 : 1), 0.34, Math.min(0.3, len * 0.9))
+    if (b.level >= 1) { hat(b.t + len / 2, 0.16); if (b.i % 4 === 2) snare(b.t, 0.3) }
+    if (b.level >= 2) { hat(b.t, 0.1); if (b.i % 2 === 1) snare(b.t, 0.22) }
+  })
+  C.notes.forEach((n) => {
+    const ch = CHORDS[Math.floor(lastLE(C.beats, n.t).i / 4) % 4]
+    if (n.type === 'q') { pluck(n.t, ch.tones[[0, 1, 2, 1][n.i % 4]], 0.5, 0.4); pluck(n.t + n.len, ch.tones[0] / 2, 0.26, 0.3) } // 收一声高的，放一声低的
+    else { pad(n.t, ch.tones[2] / 2, 0.16, n.len); pluck(n.t, ch.tones[2], 0.4, 0.3); tick(n.t + n.len, 1760, 0.22) }
+  })
+  C.levels.slice(1).forEach((l) => { sweep(l.start - 0.55, 0.55, 0.22); nz(l.start, 0.2, 0.9, 'highpass', 5000) })
+  nz(C.END, 0.26, 0.9, 'highpass', 5000)
+  ;[523.25, 659.25, 783.99, 1046.5].forEach((f, i) => pluck(C.END + i * 0.11, f, 0.5, 1.6))
+  pad(C.END, 130.81, 0.12, 2.6); pad(C.END, 196.0, 0.08, 2.6)
+  pad(T_CLOSE, 130.81, 0.06, TOTAL - T_CLOSE - 0.5); pad(T_CLOSE, 164.81, 0.045, TOTAL - T_CLOSE - 0.5)
+  return ac.startRendering()
+}
+
+// ================= 编码（WebCodecs + tools/video 的 MP4 封装） =================
+async function makeVideoEncoder() {
+  for (const codec of ['avc1.64002A', 'avc1.4D402A', 'avc1.42E02A']) {
+    const c = { codec, width: W, height: H, bitrate: (+(Q.get('kbps')) || 8000) * 1000, bitrateMode: 'variable', framerate: FPS, latencyMode: 'quality', avc: { format: 'avc' } }
+    const r = await VideoEncoder.isConfigSupported(c).catch(() => ({ supported: false }))
+    if (r.supported) return c
+  }
+  throw new Error('no h264 encoder')
+}
+async function encodeAudio(buf) {
+  const acfg = { codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 192000 }
+  const ok = await AudioEncoder.isConfigSupported(acfg).catch(() => ({ supported: false }))
+  if (!ok.supported) { log('没有 AAC 编码器，只出画面'); return null }
+  const as = []; let asc = null
+  const aenc = new AudioEncoder({
+    output: (chunk, meta) => {
+      if (meta && meta.decoderConfig && meta.decoderConfig.description && !asc) asc = new Uint8Array(meta.decoderConfig.description.slice ? meta.decoderConfig.description.slice(0) : meta.decoderConfig.description)
+      const b = new Uint8Array(chunk.byteLength); chunk.copyTo(b); as.push(b)
+    },
+    error: (e) => log('AENC ERROR ' + e.message)
+  })
+  aenc.configure(acfg)
+  const L = buf.getChannelData(0); const R = buf.getChannelData(1); const step = 4800
+  for (let i = 0; i < buf.length; i += step) {
+    const n = Math.min(step, buf.length - i); const data = new Float32Array(n * 2); data.set(L.subarray(i, i + n), 0); data.set(R.subarray(i, i + n), n)
+    const ad = new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: n, numberOfChannels: 2, timestamp: Math.round(i / 48000 * 1e6), data })
+    aenc.encode(ad); ad.close()
+  }
+  await aenc.flush(); aenc.close()
+  return { sampleRate: 48000, channels: 2, asc: asc || new Uint8Array([0x11, 0x90]), samples: as }
+}
+async function encodeVideo() {
+  const t0 = performance.now()
+  const st = { vs: [], keys: [], avcC: null }
+  const enc = new VideoEncoder({
+    output: (chunk, meta) => {
+      if (meta && meta.decoderConfig && meta.decoderConfig.description && !st.avcC) st.avcC = new Uint8Array(meta.decoderConfig.description.slice ? meta.decoderConfig.description.slice(0) : meta.decoderConfig.description)
+      const b = new Uint8Array(chunk.byteLength); chunk.copyTo(b); st.vs.push(b); st.keys.push(chunk.type === 'key')
+    },
+    error: (e) => log('VENC ERROR ' + e.message)
+  })
+  const vcfg = await makeVideoEncoder(); enc.configure(vcfg)
+  const NF = Math.round(TOTAL * FPS)
+  for (let i = 0; i < NF; i++) {
+    frameAt(i / FPS)
+    const f = new VideoFrame(cv, { timestamp: Math.round(i / FPS * 1e6), duration: Math.round(1e6 / FPS) })
+    enc.encode(f, { keyFrame: i % (FPS * 2) === 0 }); f.close()
+    while (enc.encodeQueueSize > 4) await new Promise((r) => enc.addEventListener('dequeue', r, { once: true }))
+    if (i % 600 === 0) log(`  画面 ${Math.round(i / FPS)}/${Math.round(TOTAL)} 秒`)
+  }
+  await enc.flush(); enc.close()
+  const abuf = await renderAudio()
+  // 音量：先归一，再软压一下鼓的尖峰把整体响度提上来，峰值不超过 0.89
+  let peak = 0; for (let ch = 0; ch < 2; ch++) { const d = abuf.getChannelData(ch); for (let i = 0; i < d.length; i++) peak = Math.max(peak, Math.abs(d[i])) }
+  const DRIVE = 2.4; const kk = 0.89 / Math.tanh(DRIVE)
+  for (let ch = 0; ch < 2; ch++) { const d = abuf.getChannelData(ch); for (let i = 0; i < d.length; i++) d[i] = Math.tanh(d[i] / peak * DRIVE) * kk }
+  const audio = await encodeAudio(abuf)
+  const blob = muxMp4({ width: W, height: H, fps: FPS, avcC: st.avcC, samples: st.vs, keys: st.keys }, audio)
+  log(`  ${vcfg.codec} ${st.vs.length} 帧，${(blob.size / 1e6).toFixed(1)} MB，用时 ${((performance.now() - t0) / 1000).toFixed(0)} 秒`)
+  await save('workout-pet/pet.mp4', blob)
+}
+async function main() {
+  await Promise.all([document.fonts.load(`700 54px ${SANS}`), document.fonts.load(`700 54px ${NUM}`)])
+  log(`${EP.title} · ${EP.tag}：${N} 次，跟练 ${C.T0.toFixed(1)}–${C.END.toFixed(1)} 秒，全片 ${TOTAL.toFixed(1)} 秒；各关 ` + C.levels.map((l) => `${l.start.toFixed(1)}–${l.end.toFixed(1)}秒/${l.count}次`).join('，'))
+  await save('workout-pet/pet.json', JSON.stringify({ file: EP.file, total: TOTAL, end: C.END, notes: N }, null, 1))
+  if (Q.get('mode') === 'stills') {
+    for (const ts of (Q.get('t') || '0').split(',')) { frameAt(+ts); await save('workout-pet/stills/' + ts + '.jpg', await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.9))) }
+  } else await encodeVideo()
+}
+main().catch((e) => log('ERR ' + e.stack)).then(() => fetch('/done', { method: 'POST' }))
+</script>
