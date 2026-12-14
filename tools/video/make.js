@@ -3,7 +3,8 @@
  * 一键生成视频样片和剪映素材包。
  *
  *   node tools/video/make.js            全部重新生成（约 5~8 分钟）
- *   node tools/video/make.js 样片        只改了台词 / 时长 / 画面时用：重算时间轴、配乐、样片
+ *   node tools/video/make.js 样片        完整版：带配乐、不带配乐两份样片，加一张配乐提示表
+ *   node tools/video/make.js 精华版      精华版（约 90 秒），同样两份加配乐提示表
  *   node tools/video/make.js 截图        只重新截小程序的图（改了猫的名字毛色、或小程序界面变了）
  *   node tools/video/make.js 素材包      只重新出剪映素材包
  *   node tools/video/make.js 预览 120   截出第 120 秒的一帧，看排版（多个时间用逗号隔开）
@@ -88,12 +89,25 @@ const STEPS = {
     await runPage('video.html', 'mode=ambience')
   },
   async 编码样片() {
-    console.log('▶ 编码样片（带字幕、配乐）')
-    await runPage('video.html', 'mode=video&music=1&out=sample.mp4', { timeout: 7200 })
-    const name = timeline().name
+    console.log('▶ 编码完整版（同时出带配乐、不带配乐两份）')
+    await runPage('video.html', 'mode=video&out=sample.mp4', { timeout: 7200 })
+    const doc = timeline()
     fs.mkdirSync(OUT, { recursive: true })
-    fs.copyFileSync(path.join(BUILD, 'sample.mp4'), path.join(OUT, name + '-样片.mp4'))
-    console.log('  → video-drafts/' + name + '-样片.mp4')
+    fs.copyFileSync(path.join(BUILD, 'sample.mp4'), path.join(OUT, doc.name + '-样片.mp4'))
+    fs.copyFileSync(path.join(BUILD, 'sample-nomusic.mp4'), path.join(OUT, doc.name + '-样片-无配乐.mp4'))
+    fs.writeFileSync(path.join(OUT, doc.name + '-配乐提示表.txt'), '\ufeff' + cueSheet(doc, '完整版').replace(/\r?\n/g, '\r\n'), 'utf8')
+    console.log('  → video-drafts/' + doc.name + '-样片.mp4、-样片-无配乐.mp4、-配乐提示表.txt')
+  },
+  async 精华版() {
+    console.log('▶ 精华版：时间轴、配乐、编码')
+    await runPage('video.html', 'cut=highlight')
+    python([path.join(__dirname, 'music.py'), path.join(BUILD, 'timeline-highlight.json'), path.join(BUILD, 'music-highlight.wav')])
+    await runPage('video.html', 'cut=highlight&mode=video&out=highlight.mp4', { timeout: 3600 })
+    const doc = JSON.parse(fs.readFileSync(path.join(BUILD, 'timeline-highlight.json'), 'utf8'))
+    fs.copyFileSync(path.join(BUILD, 'highlight.mp4'), path.join(OUT, doc.name + '-精华版.mp4'))
+    fs.copyFileSync(path.join(BUILD, 'highlight-nomusic.mp4'), path.join(OUT, doc.name + '-精华版-无配乐.mp4'))
+    fs.writeFileSync(path.join(OUT, doc.name + '-精华版-配乐提示表.txt'), '\ufeff' + cueSheet(doc, '精华版').replace(/\r?\n/g, '\r\n'), 'utf8')
+    console.log(`  → video-drafts/${doc.name}-精华版.mp4（${Math.round(doc.total)} 秒）、-精华版-无配乐.mp4、-精华版-配乐提示表.txt`)
   },
   async 分镜片段() {
     console.log('▶ 编码每个镜头的片段')
@@ -128,6 +142,25 @@ function ts(x, srtStyle) {
   const p = (n, w = 2) => String(n).padStart(w, '0')
   return srtStyle ? `${p(h)}:${p(m)}:${p(s)},${p(ms, 3)}` : `${h * 60 + m}:${p(s)}`
 }
+// 配乐提示表：在剪映里换正式配乐时照着它起落
+const MOOD = {
+  intro: ['开场', '很轻的钢琴主旋律，和敲碗声一起进来', '30%'], gentle: ['温柔', '主旋律完整出现，温暖', '35%'], rain: ['下雨', '低沉、稀疏，压在雨声下面', '25%'],
+  lift: ['情绪抬起来', '旋律升高、变满，全片第一个情绪高点', '45%'], light: ['轻快', '节奏轻一点，可以带点俏皮（偷饭那段）', '35%'],
+  tender: ['柔软', '慢下来，只留钢琴', '30%'], silent: ['安静', '音乐完全收掉，只留环境声', '0%'], hush: ['几乎听不见', '一两个音，若有若无', '10%'],
+  sparse: ['只剩几个音', '空、冷，留出空间', '20%'], hope: ['回暖', '重新起来，带一点希望（小程序那段）', '30%'],
+  rewind: ['倒带', '用倒放的钢琴或反向混响，越来越强，落地那一刻接回开场旋律', '50%'], finale: ['最饱满', '全片最高潮，可以加弦乐', '50%'], resolve: ['收尾', '慢慢收住', '30%']
+}
+function cueSheet(doc, label) {
+  const at = Object.fromEntries(doc.shots.map((s) => [s.id, s.start]))
+  const out = [`《${doc.name}》${label}配乐提示表`, '', '「无配乐」那份样片里已经有环境声、音效和视频原声，只缺配乐。', '在剪映里选一首治愈系钢琴或弦乐（注意看是否可商用），照下面的时间点调音量；', '音量是相对口播的建议值，口播录好后以听得清人声为准。', '']
+  doc.music.forEach(([id, mood], i) => {
+    const a = at[id]; if (a === undefined) return
+    const next = doc.music[i + 1]; const b = next && at[next[0]] !== undefined ? at[next[0]] : doc.total
+    const m = MOOD[mood] || [mood, '', '']
+    out.push(`${ts(a)} ～ ${ts(b)}  （镜${id} 起）  ${m[0]}：${m[1]}  音量约 ${m[2]}`)
+  })
+  return out.join('\n') + '\n'
+}
 function srt(doc) {
   const out = []
   doc.shots.forEach((s) => s.lines.forEach((l) => out.push(`${out.length + 1}\n${ts(s.start + l.a, true)} --> ${ts(s.start + l.b, true)}\n${l.s.replace(/^#/, '')}\n`)))
@@ -145,8 +178,9 @@ function script(doc) {
 }
 
 const GROUPS = {
-  全部: ['截图', '头像', '换图', '抽帧', '时间轴', '配乐', '环境音', '编码样片', '分镜片段', '音频', '打包'],
+  全部: ['截图', '头像', '换图', '抽帧', '时间轴', '配乐', '环境音', '编码样片', '精华版', '分镜片段', '音频', '打包'],
   样片: ['头像', '换图', '抽帧', '时间轴', '配乐', '编码样片'],
+  精华版: ['头像', '换图', '抽帧', '精华版'],
   截图: ['截图'],
   素材包: ['头像', '换图', '抽帧', '时间轴', '配乐', '环境音', '分镜片段', '音频', '打包']
 }
@@ -161,7 +195,7 @@ const GROUPS = {
     return
   }
   const steps = GROUPS[cmd]
-  if (!steps) { console.log('用法：node tools/video/make.js [全部|样片|截图|素材包|预览 秒数]'); process.exit(1) }
+  if (!steps) { console.log('用法：node tools/video/make.js [全部|样片|精华版|截图|素材包|预览 秒数]'); process.exit(1) }
   if (!fs.existsSync(path.join(BUILD, 'shots')) && steps[0] !== '截图') steps.unshift('截图')
   for (const s of steps) await STEPS[s]()
   console.log(`完成，用时 ${Math.round((Date.now() - t0) / 1000)} 秒`)

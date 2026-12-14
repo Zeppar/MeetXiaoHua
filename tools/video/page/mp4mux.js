@@ -2,10 +2,17 @@
 function u32(n) { return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255] }
 function u16(n) { return [(n >>> 8) & 255, n & 255] }
 function str(s) { return [...s].map((c) => c.charCodeAt(0)) }
+// 拼接：参数可以是普通数组或 Uint8Array，一律复制进一个新的 Uint8Array（不用展开，帧数再多也不会爆栈）
 function box(type, ...parts) {
-  const body = []; parts.forEach((p) => { if (p instanceof Uint8Array) body.push(...p); else body.push(...p) })
-  return [...u32(8 + body.length), ...str(type), ...body]
+  let len = 8
+  for (const p of parts) len += p.length
+  const out = new Uint8Array(len)
+  out.set(u32(len), 0); out.set(str(type), 4)
+  let o = 8
+  for (const p of parts) { out.set(p, o); o += p.length }
+  return out
 }
+function u32s(list) { const b = new Uint8Array(list.length * 4); const dv = new DataView(b.buffer); list.forEach((v, i) => dv.setUint32(i * 4, v)); return b }
 function full(type, version, flags, ...parts) { return box(type, [version, (flags >>> 16) & 255, (flags >>> 8) & 255, flags & 255], ...parts) }
 const MATRIX = [...u32(0x00010000), ...u32(0), ...u32(0), ...u32(0), ...u32(0x00010000), ...u32(0), ...u32(0), ...u32(0), ...u32(0x40000000)]
 
@@ -14,9 +21,9 @@ function stbl(entry, samples, delta, offset, syncs) {
     full('stsd', 0, 0, u32(1), entry),
     full('stts', 0, 0, u32(1), u32(samples.length), u32(delta)),
   ]
-  if (syncs) parts.push(full('stss', 0, 0, u32(syncs.length), ...syncs.map(u32)))
+  if (syncs) parts.push(full('stss', 0, 0, u32(syncs.length), u32s(syncs)))
   parts.push(full('stsc', 0, 0, u32(1), u32(1), u32(samples.length), u32(1)))
-  parts.push(full('stsz', 0, 0, u32(0), u32(samples.length), ...samples.map((s) => u32(s.byteLength))))
+  parts.push(full('stsz', 0, 0, u32(0), u32(samples.length), u32s(samples.map((s) => s.byteLength))))
   parts.push(full('stco', 0, 0, u32(1), u32(offset)))
   return box('stbl', ...parts)
 }

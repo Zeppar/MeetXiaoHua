@@ -14,12 +14,12 @@ START = {s['id']: s['start'] for s in doc['shots']}
 
 # —— 段落：从哪个镜头开始用什么风格 ——
 PLAN = [tuple(x) for x in doc['music']]  # 来自 storyboard.js 的 MUSIC
-STYLE_VOL = {'silent': 0, 'intro': 0.55, 'gentle': 0.7, 'rain': 0.42, 'lift': 0.85, 'light': 0.72,
-             'tender': 0.66, 'hope': 0.6, 'sparse': 0.4, 'finale': 0.88, 'resolve': 0.8}
+STYLE_VOL = {'silent': 0, 'hush': 0.26, 'intro': 0.55, 'gentle': 0.7, 'rain': 0.45, 'lift': 0.85, 'light': 0.72,
+             'tender': 0.66, 'hope': 0.6, 'sparse': 0.42, 'rewind': 0.95, 'finale': 0.88, 'resolve': 0.8}
 PROG = {
     'intro': ['Am', 'F', 'C', 'G'], 'gentle': ['Am', 'F', 'C', 'G'], 'rain': ['Am', 'Em', 'F', 'Em'],
     'lift': ['F', 'G', 'Em', 'Am', 'F', 'G', 'C', 'C'], 'light': ['C', 'G', 'Am', 'F'], 'tender': ['F', 'C', 'Dm', 'G'],
-    'hope': ['C', 'Am', 'F', 'G'], 'sparse': ['Am', 'F'], 'finale': ['F', 'G', 'Em', 'Am', 'F', 'G', 'C', 'C'], 'resolve': ['F', 'C', 'F', 'C'],
+    'hope': ['C', 'Am', 'F', 'G'], 'sparse': ['Am', 'F'], 'hush': ['Am', 'F'], 'rewind': ['F', 'G', 'Em', 'Am', 'F', 'G', 'C', 'C'], 'finale': ['F', 'G', 'Em', 'Am', 'F', 'G', 'C', 'C'], 'resolve': ['F', 'C', 'F', 'C'],
 }
 CHORD = {  # (和弦音, 低音)
     'Am': ([57, 60, 64], 45), 'F': ([53, 57, 60], 41), 'C': ([55, 60, 64], 48), 'G': ([55, 59, 62], 43),
@@ -88,7 +88,7 @@ while t < TOTAL:
         name = prog[bar % len(prog)]
         tones, bass = CHORD[name]
         ext = tones + [x + 12 for x in tones]
-        if st in ('gentle', 'hope', 'finale', 'lift'):
+        if st in ('gentle', 'hope', 'finale', 'lift', 'rewind'):
             put(bass, t, BAR * 0.95, 0.5)
             for i, k in enumerate([0, 1, 2, 3, 4, 3, 2, 1]):
                 put(ext[k], t + i * BEAT / 2, BEAT * 0.9, 0.26 if i else 0.32)
@@ -104,6 +104,9 @@ while t < TOTAL:
             put(bass, t, BAR, 0.42)
             put(ext[1], t + BEAT * 1.5, BEAT * 1.4, 0.2)
             put(ext[2], t + BEAT * 3, BEAT * 1.2, 0.18)
+        elif st == 'hush':
+            if bar % 2 == 0:
+                put(tones[-1] + 12, t + BEAT, BEAT * 3, 0.18)
         elif st == 'sparse':
             if bar % 2 == 0:
                 put(bass, t, BAR * 1.6, 0.36)
@@ -116,11 +119,11 @@ while t < TOTAL:
             for i, m in enumerate(tones):
                 put(m + 12, t + i * 0.12, BAR * 1.2, 0.24)
         # 旋律：情绪段落里在第 1、3 拍放一个高音，尽量走级进
-        if st in ('lift', 'finale', 'tender', 'hope'):
-            for beat in ((0, 2) if st in ('lift', 'finale') else (0,)):
+        if st in ('lift', 'finale', 'tender', 'hope', 'rewind'):
+            for beat in ((0, 2) if st in ('lift', 'finale', 'rewind') else (0,)):
                 cands = [x + 12 * o for x in tones for o in (1, 2) if 69 <= x + 12 * o <= 86]
                 melody = min(cands, key=lambda x: abs(x - melody) + rng.random() * 3)
-                put(melody, t + beat * BEAT, BEAT * 1.9, 0.34 if st in ('lift', 'finale') else 0.28)
+                put(melody, t + beat * BEAT, BEAT * 1.9, 0.34 if st in ('lift', 'finale', 'rewind') else 0.28)
     bar += 1
     t += BAR
 
@@ -133,6 +136,20 @@ def ir(seed):
     return n / np.sqrt((n ** 2).sum())
 L = L + 0.32 * fftconvolve(L, ir(1))[:N]
 R = R + 0.32 * fftconvolve(R, ir(2))[:N]
+
+# —— 倒带段：把这一段整个倒过来（倒放的钢琴是「吸进来」的声音），两头各留 0.3 秒交叉过渡 ——
+for idx, (sid, st) in enumerate(PLAN):
+    if st != 'rewind':
+        continue
+    a = int(START[sid] * SR)
+    b = int((START[PLAN[idx + 1][0]] if idx + 1 < len(PLAN) else TOTAL) * SR)
+    x = int(0.3 * SR)
+    for ch in (L, R):
+        seg = ch[a:b][::-1].copy()
+        ramp = np.ones(len(seg))
+        ramp[:x] = np.linspace(0, 1, x)
+        ramp[-x:] = np.linspace(1, 0, x)
+        ch[a:b] = ch[a:b] * (1 - ramp) + seg * ramp
 
 # —— 段落音量（平滑），结尾淡出 ——
 times = np.arange(N) / SR
@@ -152,6 +169,7 @@ for idx, (sid, st) in enumerate(PLAN):
     vol[m] = np.minimum(vol[m], np.clip((a - grid[m]) / 0.6, 0, 1))
 env = np.interp(times, grid, vol)
 env *= np.clip((TOTAL - times) / 4.5, 0, 1)
+env *= np.clip(times / 1.5, 0, 1)  # 开头 1.5 秒淡入
 L *= env
 R *= env
 L = L[: int(TOTAL * SR)]

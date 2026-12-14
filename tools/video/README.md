@@ -6,7 +6,8 @@
 
 | 命令 | 做什么 | 大概多久 |
 |---|---|---|
-| `node tools/video/make.js 样片` | 重新出样片：`video-drafts/后山的猫-样片.mp4` | 10~20 分钟 |
+| `node tools/video/make.js 样片` | 完整版：`后山的猫-样片.mp4`（带合成配乐）、`-样片-无配乐.mp4`、`-配乐提示表.txt` | 20~30 分钟 |
+| `node tools/video/make.js 精华版` | 精华版（约 105 秒）：同样带配乐 / 无配乐两份，加配乐提示表；选哪些镜头在 `storyboard.js` 的 `HIGHLIGHT` | 5 分钟 |
 | `node tools/video/make.js 预览 120` | 只截第 120 秒的一帧看排版（逗号隔开可以截多帧），存到 `tools/video/build/stills/` | 1 分钟 |
 | `node tools/video/make.js 素材包` | 出剪映素材包：每个镜头一段视频、配乐、环境音、字幕、口播稿 | 20 分钟以上 |
 | `node tools/video/make.js 截图` | 小程序界面变了，重新截视频里用的小程序画面 | 2 分钟 |
@@ -29,7 +30,9 @@
 - **台词**：每个镜头的第三项；`'#'` 开头只上字幕不念，`'|'` 是停顿。镜头时长按字数自动算。
 - **画面**：`photo('cats/xx.jpg')` 照片，`vid('xx.mp4', { in: 3 })` 视频，`ph('说明')` 占位，`fade('图A', '图B')` 渐变。
 - **手法**：`grade` 调色（盛夏 / 初秋 / 深秋 / 冬天 / 回暖），`snow` 飘雪，`rainfx` 下雨，`freeze` 定格人物卡，`rewind` 倒带，`counter` 左上角计数，`sfx` 音效。
-- **配乐段落**：`MUSIC`；和弦、速度在 `music.py`。
+- **配乐段落**：`MUSIC`（精华版是 `HIGHLIGHT_MUSIC`）；和弦、速度在 `music.py`。合成配乐只是占位，正式配乐建议用「无配乐」那份样片在剪映里加，照配乐提示表起落。
+- **字幕关键词**：台词里写 `**七只猫**`，字幕里这几个字放大、变橙色。
+- **视频原声**：默认压低保留（`SETTINGS.origVolume`），某一镜不要就写 `orig: 0`。
 - **猫的卡通形象**：`avatars.js`（全家福和片尾用）、`app-shots.js`（小程序画面用）。
 
 改完先用 `预览` 看几帧，满意了再出整条样片。

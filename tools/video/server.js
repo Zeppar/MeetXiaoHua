@@ -24,11 +24,18 @@ function runPage(page, query = '', { timeout = 1200 } = {}) {
   return new Promise((resolve, reject) => {
     let chrome = null
     let timer = null
+    let done = false
     const finish = (err) => {
+      if (done) return
+      done = true
       clearTimeout(timer)
-      try { chrome && chrome.kill() } catch (e) { /* 已经退出 */ }
       server.close()
-      err ? reject(err) : resolve()
+      // 等 Chrome 真正退出再往下走：下一步马上又要用同一个配置目录，撞上了新的 Chrome 会起不来
+      const settle = () => setTimeout(() => (err ? reject(err) : resolve()), 800)
+      if (!chrome || chrome.exitCode !== null) return settle()
+      const t = setTimeout(settle, 5000)
+      chrome.once('exit', () => { clearTimeout(t); settle() })
+      try { chrome.kill() } catch (e) { settle() }
     }
     const server = http.createServer((req, res) => {
       const u = new URL(req.url, 'http://x')

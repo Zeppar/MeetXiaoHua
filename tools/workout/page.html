@@ -5,6 +5,8 @@
 const Q = new URLSearchParams(location.search)
 document.write('<script src="/tools/workout/episodes/' + (Q.get('ep') || 'shoufu') + '.js"><\/script>')
 </script>
+<script src="/tools/workout/figures.js"></script>
+<script src="/tools/workout/music.js"></script>
 <script>
 // 工位跟练渲染页：由 make.js 用无头 Chrome 打开。每一期的文案和谱面在 episodes/，这里只管怎么画、怎么出声、怎么编码
 const W = 1080, H = 1920, FPS = 30
@@ -19,7 +21,7 @@ const save = (name, body) => fetch('/save?name=' + encodeURIComponent(name), { m
 function build() {
   const b0 = 60 / EP.bpm
   const T0 = 3.0 + 2 * b0 // 开场 3 秒 + 2 拍预备
-  let cur = T0; let beatIdx = 0
+  let cur = T0; let beatIdx = 0; let num = 0
   const notes = [], beats = [], cues = [], levels = []
   for (let k = -2; k < 0; k++) beats.push({ t: T0 + k * b0, i: k, prep: true, level: 0, bpm: EP.bpm })
   EP.levels.forEach((lv, li) => {
@@ -28,8 +30,14 @@ function build() {
       const bpm = p.bpm || EP.bpm; const b = 60 / bpm
       if (p.cue) cues.push({ t: cur - 0.6, text: p.cue }) // 提前一点弹出来，来得及反应
       for (let r = 0; r < (p.repeat || 1); r++) for (const tok of p.pattern.trim().split(/\s+/)) {
-        const n = +tok.slice(1) || (tok[0] === 'h' ? 2 : 1)
-        if (tok !== '-') { notes.push({ t: cur, type: tok[0], beats: n, b, level: li, bpm }); L.count++ }
+        const def = EP.tokens[tok[0]]
+        if (tok[0] !== '-' && !def) throw new Error('谱面里有没定义的动作：' + tok)
+        const n = +tok.slice(1) || 1
+        if (def) {
+          const counted = def.count !== false
+          if (counted) { num++; L.count++ }
+          notes.push({ t: cur, type: tok[0], def, beats: n, b, level: li, bpm, lanes: def.lanes, lane: def.lanes[0], counted, num })
+        }
         for (let j = 0; j < n; j++) beats.push({ t: cur + j * b, i: beatIdx++, level: li, bpm })
         cur += n * b
       }
@@ -38,15 +46,18 @@ function build() {
   })
   notes.forEach((n, i) => {
     const gap = (notes[i + 1] ? notes[i + 1].t : cur) - n.t
-    n.tall = n.beats >= 2 // 占 2 拍以上：方块有长度，压线期间一直收着，最后 1 拍放松
-    n.len = n.tall ? (n.beats - 1) * n.b : Math.min(0.28, gap * 0.5) // 肚子收着的时长
-    n.lane = n.type === 'h' ? 1 : 0; n.i = i
+    n.tall = n.beats >= 2 // 占 2 拍以上：方块有长度，压线期间一直做着，最后 1 拍放松
+    const on = n.def.full ? n.beats : n.def.half ? n.beats / 2 : n.beats - 1 // full：整段都在做；half：一半做一半还原
+    n.len = n.tall ? on * n.b : Math.min(0.28, gap * 0.5) // 动作保持的时长
+    n.i = i
   })
   cues[0].t = 0
-  return { T0, END: cur, notes, beats, cues, levels, b0 }
+  const byLane = EP.lanes.map((_, li) => notes.filter((n) => n.lanes.includes(li)))
+  return { T0, END: cur, notes, beats, cues, levels, b0, byLane, N: num }
 }
 const C = build()
-const N = C.notes.length, DIGITS = String(N).length
+const N = C.N, DIGITS = String(N).length, UNIT = EP.unit || '次'
+const ATK = EP.attack || 0.16, REL = EP.release || 0.22
 const TOTAL = C.END + 7.2
 const DONE_AT = C.END + 0.25, SUM_AT = C.END + 3.5
 
@@ -80,20 +91,28 @@ function lastLE(arr, t) { let r = null; for (const x of arr) { if (x.t <= t + 1e
 // ================= 当前状态 =================
 function stateAt(t) {
   const last = lastLE(C.notes, t)
-  const count = last ? last.i + 1 : 0
+  const count = last ? last.num : 0
   const pulse = last ? clamp(1 - (t - last.t) / 0.3) : 0
-  let c = 0 // 肚子收了多少：0 放松，1 收紧
-  if (last) {
-    const d = t - last.t
-    c = d < last.len ? ease(d / (last.tall ? 0.16 : 0.07)) : 1 - ease((d - last.len) / (last.tall ? 0.22 : 0.13))
-  }
+  // 每条轨道各自做了多少：0 放松，1 做到位
+  const a = C.byLane.map((arr) => {
+    const n = lastLE(arr, t); if (!n) return 0
+    const d = t - n.t
+    return d < n.len ? ease(d / (n.tall ? ATK : 0.07)) : 1 - ease((d - n.len) / (n.tall ? REL : 0.13))
+  })
+  const c = Math.max(...a)
   const active = !!(last && t - last.t < last.len)
   const holding = active && last.tall // 方块正压在线上
-  const doing = active ? last.type : 'rest'
+  let doing = 'rest'
+  if (active) doing = last.type
+  else if (last && !last.tall && t - last.t < last.b * 1.5) doing = last.type // 一拍一下的动作，中间不闪“放松”
+  else if (!last) doing = C.notes[0].type
   const level = t < C.END ? (C.levels.find((l) => t < l.end) || C.levels[C.levels.length - 1]) : null
   const beat = lastLE(C.beats, t)
-  return { last, count, pulse, c, holding, doing, level, bpm: beat ? beat.bpm : EP.bpm, cue: lastLE(C.cues, t) }
+  let breath = 0 // 呼吸：吸气时慢慢鼓起来，呼气时慢慢收回去
+  if (last && last.def.ramp) { const p = clamp((t - last.t) / last.len); breath = last.def.ramp === 'in' ? ease(p) : last.def.ramp === 'hold' ? 1 : 1 - ease(p) }
+  return { last, count, pulse, a, c, holding, doing, level, breath, bpm: beat ? beat.bpm : EP.bpm, cue: lastLE(C.cues, t) }
 }
+const REST = { a: EP.lanes.map(() => 0), c: 0, breath: 0, last: null }
 
 // ================= 画面 =================
 function background() {
@@ -114,30 +133,77 @@ function header(t, s) {
   C.levels.slice(0, -1).forEach((l) => { g.fillRect(90 + 900 * (l.end / C.END) - 2, 220, 4, 20) })
   if (t >= C.END) text('完成 100%', 990, 268, `600 24px ${SANS}`, AC, 'right')
 }
+const RED = '#D2362B', PAPER = '#FFFDF5', SERIF = 'Georgia,"Times New Roman",serif'
+const COVER = Q.get('mode') === 'cover' // 单独导出封面图时不画倒计时
+function fit(s, x, y, size, weight, color, maxW, align = 'left') {
+  g.font = `${weight} ${size}px ${SANS}`; const k = Math.min(1, maxW / g.measureText(s).width)
+  text(s, x, y, `${weight} ${Math.floor(size * k)}px ${SANS}`, color, align)
+}
+// 红色方章：两行字
+function seal(cx, cy, size, rows, rot = -0.2, alpha = 0.9, scale = 1) {
+  g.save(); g.globalAlpha *= alpha; g.translate(cx, cy); g.rotate(rot); g.scale(scale, scale)
+  rr(-size / 2, -size / 2, size, size, size * 0.12); g.lineWidth = size * 0.055; g.strokeStyle = RED; g.stroke()
+  const fs = size * 0.36
+  rows.forEach((r, i) => { g.font = `800 ${fs}px ${SANS}`; g.fillStyle = RED; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(r, 0, (i - (rows.length - 1) / 2) * fs * 1.12 + 2) })
+  g.restore()
+}
+// 开场 = 封面：一张「电子中药」处方笺，把这一期当成一味药来开
+function rxFields() {
+  const R = EP.rx
+  return [['成分', C.levels.map((l) => l.name + ' ' + l.count).join('、') + ' ' + UNIT], ['主治', R.cure], ['用法用量', R.usage], ['不良反应', R.side], ['禁忌', R.taboo], ['贮藏', R.keep || '请置于收藏夹，想起来就服']]
+}
 function intro(t, alpha) {
+  const R = EP.rx
   g.save(); g.globalAlpha = alpha
-  text(EP.series, 540, 610, `600 36px ${SANS}`, AC, 'center')
-  text(EP.title, 540, 740, `800 100px ${SANS}`, INK, 'center')
-  text(EP.sub, 540, 830, `700 46px ${SANS}`, INK, 'center')
-  text(EP.hook, 540, 980, `700 40px ${SANS}`, INK, 'center')
-  text(EP.tip, 540, 1040, `400 30px ${SANS}`, GRAY, 'center')
-  // 倒计时圆环：3、2、1 踩在拍子上
-  const cx = 540, cy = 1310, r = 96
-  g.lineWidth = 8; g.strokeStyle = FAINT; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.stroke()
-  const k = (t - (C.T0 - 5 * C.b0)) / C.b0 // 0..3
-  if (k >= 0) {
-    const n = 3 - Math.min(2, Math.floor(k)); const f = clamp(k - Math.floor(Math.min(2, k)))
-    g.strokeStyle = INK; g.lineCap = 'round'; g.beginPath(); g.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * clamp(k / 3)); g.stroke()
-    const pop = 1 + 0.25 * clamp(1 - f / 0.25)
-    g.save(); g.translate(cx, cy); g.scale(pop, pop); g.font = `800 120px ${NUM}`; g.fillStyle = INK; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(n), 0, 8); g.restore()
-  } else {
-    text('准备', cx, cy + 14, `600 40px ${SANS}`, GRAY, 'center')
+  const X = 70, Y = 286, PW = 940, PH = 1154, L = 130, RX = 950
+  g.save(); g.shadowColor = 'rgba(60,50,30,0.18)'; g.shadowBlur = 50; g.shadowOffsetY = 18; rr(X, Y, PW, PH, 26); g.fillStyle = PAPER; g.fill(); g.restore()
+  rr(X + 14, Y + 14, PW - 28, PH - 28, 16); g.lineWidth = 2; g.strokeStyle = rgba(AC, 0.35); g.stroke()
+  // 抬头
+  text((EP.brand || '电子中药') + ' · 处方笺', L, 384, `800 52px ${SANS}`, INK)
+  pill(R.no, RX, 366, { font: `700 30px ${SANS}`, stroke: AC, color: AC, h: 58, padX: 24, align: 'right' })
+  text('工位偷练专用 · 本方不含任何药物，只带你动一动', L, 430, `400 24px ${SANS}`, GRAY)
+  g.fillStyle = AC; g.fillRect(L, 456, RX - L, 5); g.fillRect(L, 467, RX - L, 2)
+  ;[['姓名', '打工人'], ['科别', EP.series.split('·').pop().trim()], ['日期', '今天']].forEach(([k, v], i) => {
+    const x = L + i * 280
+    text(k, x, 528, `400 26px ${SANS}`, GRAY); text(v, x + 66, 528, `700 30px ${SANS}`, INK)
+    g.fillStyle = FAINT; g.fillRect(x + 60, 542, 170, 2)
+  })
+  // 药名
+  text('Rp.', L, 640, `italic 700 76px ${SERIF}`, AC)
+  fit(R.name, 540, 742, 112, 800, INK, 780, 'center')
+  pill(EP.title, 540, 842, { font: `700 44px ${SANS}`, fill: AC, color: '#fff', h: 82, padX: 40 })
+  g.fillStyle = FAINT; g.fillRect(L, 912, RX - L, 2)
+  // 说明书
+  rxFields().forEach(([k, v], i) => {
+    const y = 982 + i * 66
+    text('【' + k + '】', L - 14, y, `700 30px ${SANS}`, AC)
+    fit(v, L + 196, y, 30, k === '禁忌' ? 700 : 500, INK, RX - L - 196)
+  })
+  g.fillStyle = FAINT; g.fillRect(L, 1344, RX - L, 2)
+  text('医师', L, 1402, `400 26px ${SANS}`, GRAY); text(EP.brand || '电子中药', L + 66, 1402, `700 30px ${SANS}`, INK)
+  text('本方不是药，不能替代治疗', L + 250, 1402, `400 24px ${SANS}`, GRAY)
+  seal(868, 1372, 118, ['电子', '中药'])
+  // 纸下面：一句钩子 + 倒计时（3、2、1 踩在拍子上）
+  if (COVER) { fit(EP.hook, 540, 1580, 50, 800, INK, 900, 'center'); fit(EP.tip, 540, 1650, 32, 400, GRAY, 900, 'center') }
+  else {
+    fit(EP.hook, 540, 1506, 36, 700, INK, 900, 'center')
+    const cx = 540, cy = 1618, r = 70
+    g.lineWidth = 8; g.strokeStyle = FAINT; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.stroke()
+    const k = (t - (C.T0 - 5 * C.b0)) / C.b0 // 0..3
+    if (k >= 0) {
+      const n = 3 - Math.min(2, Math.floor(k)); const f = clamp(k - Math.floor(Math.min(2, k)))
+      g.strokeStyle = INK; g.lineCap = 'round'; g.beginPath(); g.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * clamp(k / 3)); g.stroke()
+      const pop = 1 + 0.25 * clamp(1 - f / 0.25)
+      g.save(); g.translate(cx, cy); g.scale(pop, pop); g.font = `800 88px ${NUM}`; g.fillStyle = INK; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(n), 0, 6); g.restore()
+    } else text('准备', cx, cy + 12, `600 34px ${SANS}`, GRAY, 'center')
   }
   g.restore()
 }
 
 const CARD_X = 90, CARD_Y = 520, CARD_W = 900, CARD_H = 730
-const LANE_CX = [372, 708], LANE_W = 256, LANE_TOP = 706, LINE_Y = 1150
+const NL = EP.lanes.length
+const LANE_W = NL > 2 ? 150 : 256, LANE_TOP = 706, LINE_Y = 1150
+const LANE_CX = NL > 2 ? EP.lanes.map((_, i) => 540 + (i - (NL - 1) / 2) * 176) : [372, 708]
 const SPEED = (LINE_Y - LANE_TOP) / (4 * C.b0) // 基础速度下，一条轨道里同时能看到 4 拍
 
 function infoRow(t, s) {
@@ -150,10 +216,10 @@ function infoRow(t, s) {
     g.restore()
   }
   text('跟着做', 90, 392, `400 26px ${SANS}`, GRAY)
-  text(over ? EP.doing.over : EP.doing[s.doing], 90, 452, `700 44px ${SANS}`, over ? INK : mix(INK, AC, s.c))
+  text(over ? EP.over : s.doing === 'rest' ? EP.rest : EP.tokens[s.doing].doing, 90, 452, `700 44px ${SANS}`, over ? INK : mix(INK, AC, s.c))
   text('节奏', 990, 392, `400 26px ${SANS}`, GRAY, 'right')
   const bpms = C.notes.map((n) => n.bpm)
-  text(over ? `${Math.min(...bpms)}–${Math.max(...bpms)} BPM` : s.level.rhythm, 990, 452, `700 ${over ? 32 : 38}px ${SANS}`, INK, 'right')
+  text(over ? (Math.min(...bpms) === Math.max(...bpms) ? `全程 ${bpms[0]} BPM` : `${Math.min(...bpms)}–${Math.max(...bpms)} BPM`) : s.level.rhythm, 990, 452, `700 ${over ? 32 : 38}px ${SANS}`, INK, 'right')
   // 大数字
   const num = String(s.count).padStart(DIGITS, '0')
   g.font = `700 160px ${NUM}`; const nw = g.measureText(num).width
@@ -177,41 +243,44 @@ function lanes(t, s, alpha) {
     pill(s.cue.text, 540, 590, { font: `700 32px ${SANS}`, stroke: AC, fill: mix('#FFFFFF', AC, 0.1 + 0.25 * clamp(1 - d / 0.6)), color: INK, h: 66, padX: 34, scale: 1 + 0.14 * clamp(1 - d / 0.22) })
   }
   LANE_CX.forEach((cx, li) => {
-    const hot = s.last && s.last.lane === li ? (s.holding ? 1 : s.pulse) : 0
+    const hot = s.last && s.last.lanes.includes(li) ? (s.holding ? 1 : s.pulse) : 0
     text(EP.lanes[li], cx, 682, `600 30px ${SANS}`, mix(INK, AC, hot), 'center')
     rr(cx - LANE_W / 2, LANE_TOP, LANE_W, LINE_Y - LANE_TOP + 30, 18)
     g.fillStyle = mix('#F1EFE8', AC, 0.1 * hot); g.fill()
   })
   // 方块（只画在轨道里）
-  g.save(); g.beginPath(); LANE_CX.forEach((cx) => g.rect(cx - LANE_W / 2 - 40, LANE_TOP, LANE_W + 80, LINE_Y - LANE_TOP + 40)); g.clip()
+  g.save(); g.beginPath(); LANE_CX.forEach((cx) => g.rect(cx - LANE_W / 2 - (NL > 2 ? 12 : 40), LANE_TOP, LANE_W + (NL > 2 ? 24 : 80), LINE_Y - LANE_TOP + 40)); g.clip()
   for (const n of C.notes) {
-    const cx = LANE_CX[n.lane]; const bw = LANE_W - 44
+    const bw = LANE_W - 44
     const bottom = LINE_Y - (n.t - t) * SPEED
     if (bottom < LANE_TOP) break
-    if (!n.tall) {
-      if (t >= n.t) { // 碰线后化成一圈光
-        const d = (t - n.t) / 0.28
-        if (d < 1) { g.save(); g.globalAlpha *= 1 - d; g.lineWidth = 6; g.strokeStyle = AC; rr(cx - bw / 2 - 26 * d, LINE_Y - 36 - 14 * d, bw + 52 * d, 36 + 28 * d, 14); g.stroke(); g.restore() }
-        continue
+    for (const li of n.lanes) {
+      const cx = LANE_CX[li]
+      if (!n.tall) {
+        if (t >= n.t) { // 碰线后化成一圈光
+          const d = (t - n.t) / 0.28
+          if (d < 1) { g.save(); g.globalAlpha *= 1 - d; g.lineWidth = 6; g.strokeStyle = AC; rr(cx - bw / 2 - 26 * d, LINE_Y - 36 - 14 * d, bw + 52 * d, 36 + 28 * d, 14); g.stroke(); g.restore() }
+          continue
+        }
+        g.save(); g.globalAlpha *= clamp((bottom - LANE_TOP) / 60)
+        rr(cx - bw / 2, bottom - 36, bw, 36, 12); g.fillStyle = INK; g.fill(); g.restore()
+      } else {
+        const hpx = n.len * SPEED
+        if (t >= n.t + n.len) continue
+        const active = t >= n.t
+        const b = Math.min(bottom, LINE_Y); const top = Math.max(LANE_TOP, bottom - hpx + (n.def.full ? 8 : 0))
+        if (b - top < 2) continue
+        g.save(); g.globalAlpha *= clamp((bottom - LANE_TOP) / 60)
+        rr(cx - bw / 2, top, bw, b - top, 14); g.fillStyle = active ? AC : INK; g.fill()
+        if (n.def.label && n.beats >= 3 && !active && b - top > 60) text(n.def.label, cx, (top + b) / 2 + 10, `600 ${NL > 2 ? 24 : 28}px ${SANS}`, '#fff', 'center')
+        g.restore()
       }
-      g.save(); g.globalAlpha *= clamp((bottom - LANE_TOP) / 60)
-      rr(cx - bw / 2, bottom - 36, bw, 36, 12); g.fillStyle = INK; g.fill(); g.restore()
-    } else {
-      const hpx = n.len * SPEED
-      if (t >= n.t + n.len) continue
-      const active = t >= n.t
-      const b = Math.min(bottom, LINE_Y); const top = Math.max(LANE_TOP, bottom - hpx)
-      if (b - top < 2) continue
-      g.save(); g.globalAlpha *= clamp((bottom - LANE_TOP) / 60)
-      rr(cx - bw / 2, top, bw, b - top, 14); g.fillStyle = active ? AC : INK; g.fill()
-      if (n.type === 'h' && !active && b - top > 60) text('收住', cx, (top + b) / 2 + 10, `600 28px ${SANS}`, '#fff', 'center')
-      g.restore()
     }
   }
   g.restore()
   // 判定线和碰线的光
   LANE_CX.forEach((cx, li) => {
-    const hot = s.last && s.last.lane === li ? (s.holding ? 0.85 : s.pulse) : 0
+    const hot = s.last && s.last.lanes.includes(li) ? (s.holding ? 0.85 : s.pulse) : 0
     if (hot > 0) {
       const gr = g.createRadialGradient(cx, LINE_Y, 0, cx, LINE_Y, 150)
       gr.addColorStop(0, rgba(AC, 0.55 * hot)); gr.addColorStop(1, rgba(AC, 0))
@@ -219,80 +288,54 @@ function lanes(t, s, alpha) {
     }
   })
   g.strokeStyle = s.pulse > 0.05 || s.holding ? mix(INK, AC, s.holding ? 1 : s.pulse) : INK; g.lineWidth = 6; g.lineCap = 'round'
-  g.beginPath(); g.moveTo(212, LINE_Y - 16); g.lineTo(212, LINE_Y); g.lineTo(868, LINE_Y); g.lineTo(868, LINE_Y - 16); g.stroke()
+  const lx0 = LANE_CX[0] - LANE_W / 2 - 32, lx1 = LANE_CX[NL - 1] + LANE_W / 2 + 32
+  g.beginPath(); g.moveTo(lx0, LINE_Y - 16); g.lineTo(lx0, LINE_Y); g.lineTo(lx1, LINE_Y); g.lineTo(lx1, LINE_Y - 16); g.stroke()
   text(EP.lineHint, 540, 1210, `400 26px ${SANS}`, GRAY, 'center')
   g.restore()
 }
 function outro(t) {
+  const R = EP.rx
   const a1 = ease((t - DONE_AT) / 0.35) * (1 - ease((t - SUM_AT + 0.3) / 0.3))
   if (a1 > 0) {
     g.save(); g.globalAlpha = a1
     const pop = 1 + 0.12 * clamp(1 - (t - DONE_AT) / 0.35)
-    g.save(); g.translate(540, 800); g.scale(pop, pop); text(EP.done.big, 0, 0, `800 72px ${SANS}`, INK, 'center'); g.restore()
-    text(EP.done.sub, 540, 890, `400 36px ${SANS}`, GRAY, 'center')
-    pill(EP.done.pill, 540, 1000, { font: `700 36px ${SANS}`, stroke: AC, fill: rgba(AC, 0.1), color: INK, h: 76, padX: 40 })
+    g.save(); g.translate(540, 790); g.scale(pop, pop); text('今日已服药', 0, 0, `800 96px ${SANS}`, INK, 'center'); g.restore()
+    const k = clamp((t - DONE_AT - 0.35) / 0.18) // 盖章：从大到小砸下来
+    if (k > 0) seal(840, 668, 132, ['已', '服'], -0.22, 0.92 * k, 1 + 0.9 * (1 - ease(k)))
+    fit(`${R.name} · ${EP.title} · ${N} / ${N}`, 540, 880, 36, 600, AC, 820, 'center')
+    fit(EP.done.sub, 540, 944, 32, 400, GRAY, 820, 'center')
+    pill(EP.done.pill || '评论区扣「已服」', 540, 1050, { font: `700 36px ${SANS}`, stroke: AC, fill: rgba(AC, 0.1), color: INK, h: 76, padX: 40 })
     g.restore()
   }
   const a2 = ease((t - SUM_AT) / 0.35)
   if (a2 > 0) {
     g.save(); g.globalAlpha = a2
-    text(EP.series, 540, 680, `800 54px ${SANS}`, AC, 'center')
-    text(EP.summary, 540, 746, `400 30px ${SANS}`, GRAY, 'center')
+    fit(`${EP.brand || '电子中药'} · ${R.name}`, 540, 660, 56, 800, AC, 800, 'center')
+    text(`${R.no} · ${EP.title}`, 540, 722, `400 30px ${SANS}`, GRAY, 'center')
     C.levels.forEach((l, i) => {
-      const y = 860 + i * 84
+      const y = 826 + i * 80
       text(`第${i + 1}关 · ${l.name}`, 210, y, `600 36px ${SANS}`, INK)
-      text(l.count + ' 次', 870, y, `700 36px ${NUM}`, INK, 'right')
-      if (i < C.levels.length - 1) { g.fillStyle = FAINT; g.fillRect(210, y + 28, 660, 2) }
+      text(l.count + ' ' + UNIT, 870, y, `700 36px ${NUM}`, INK, 'right')
+      if (i < C.levels.length - 1) { g.fillStyle = FAINT; g.fillRect(210, y + 26, 660, 2) }
     })
-    g.fillStyle = FAINT; g.fillRect(250, 1110, 580, 2)
-    EP.notice.forEach((s, i) => text(s, 540, 1160 + i * 40, `400 25px ${SANS}`, GRAY, 'center'))
+    g.fillStyle = FAINT; g.fillRect(250, 1052, 580, 2)
+    fit('【贮藏】' + (R.keep || '请置于收藏夹，想起来就服'), 540, 1104, 28, 600, INK, 800, 'center')
+    EP.notice.forEach((s, i) => fit(s, 540, 1158 + i * 38, 24, 400, GRAY, 820, 'center'))
     g.restore()
   }
 }
 
-// 小人：侧面坐在工位上，c 是肚子收了多少
-const FIGURES = {
-  belly(c, arrow) {
-    const up = 7 * c
-    g.save(); g.translate(545, 1622); g.lineCap = 'round'; g.lineJoin = 'round'
-    // 地面、椅子、桌子
-    g.strokeStyle = '#BDB9AD'; g.lineWidth = 5
-    g.beginPath(); g.moveTo(-270, 0); g.lineTo(290, 0); g.stroke()
-    g.beginPath(); g.moveTo(-168, -265); g.lineTo(-162, -112); g.lineTo(-28, -112); g.moveTo(-150, -112); g.lineTo(-150, 0); g.moveTo(-40, -112); g.lineTo(-40, 0); g.stroke()
-    g.beginPath(); g.moveTo(8, -200); g.lineTo(262, -200); g.moveTo(244, -200); g.lineTo(244, 0); g.stroke()
-    // 笔记本
-    g.strokeStyle = INK; g.lineWidth = 7
-    g.beginPath(); g.moveTo(52, -207); g.lineTo(140, -207); g.lineTo(172, -296); g.stroke()
-    // 腿
-    g.lineWidth = 11
-    g.beginPath(); g.moveTo(-92, -128); g.lineTo(26, -128); g.lineTo(32, -10); g.lineTo(80, -6); g.stroke()
-    // 躯干：前侧的肚子会鼓出来 / 收回去
-    const bx = lerp(-2, -72, c)
-    g.beginPath(); g.moveTo(-110, -250 - up); g.quadraticCurveTo(-88, -278 - up, -64, -250 - up)
-    g.quadraticCurveTo(bx, -170, -62, -128); g.lineTo(-112, -128); g.closePath()
-    g.fillStyle = mix('#FFFFFF', AC, 0.38 * c); g.fill(); g.lineWidth = 10; g.stroke()
-    // 头
-    g.beginPath(); g.arc(-84, -316 - up, 37, 0, Math.PI * 2); g.fillStyle = '#F3F1EA'; g.fill(); g.stroke()
-    g.beginPath(); g.arc(-62, -320 - up, 4.5, 0, Math.PI * 2); g.fillStyle = INK; g.fill()
-    // 手臂搭在键盘上
-    g.lineWidth = 11
-    g.beginPath(); g.moveTo(-88, -238 - up); g.lineTo(-44, -186); g.lineTo(56, -212); g.stroke()
-    // 收的时候，肚子前面有个往里推的箭头
-    if (arrow > 0.02) {
-      g.globalAlpha = clamp(arrow); g.strokeStyle = AC; g.lineWidth = 8
-      const ax = lerp(18, -8, arrow)
-      g.beginPath(); g.moveTo(ax + 34, -160); g.lineTo(ax, -160); g.moveTo(ax + 14, -174); g.lineTo(ax, -160); g.lineTo(ax + 14, -146); g.stroke()
-    }
-    g.restore()
-  }
-}
+// 小人在 figures.js 里，每一期用 EP.figure 选一种
 function keys(s) {
-  const on = [s.c > 0.5, s.c <= 0.5]
-  EP.keys.forEach((k, i) => {
-    const cx = 540 + (i ? 86 : -86)
-    g.save(); g.translate(cx, 1688); g.rotate(on[i] && i === 0 ? -0.05 : 0)
-    rr(-66, -27, 132, 54, 14); g.fillStyle = on[i] ? (i === 0 ? AC : INK) : '#D9D6CC'; g.fill()
-    g.font = `700 28px ${SANS}`; g.fillStyle = on[i] ? '#fff' : '#8C897F'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(k, 0, 2)
+  const K = EP.keys; const n = K.labels.length
+  const on = K.mode === 'lanes' ? s.a.map((x) => x > 0.5) : [s.c > 0.5, s.c <= 0.5] // lanes：每条轨道一个键；onoff：做 / 放
+  const gap = n > 2 ? 150 : 172, w = n > 2 ? 124 : 132
+  K.labels.forEach((k, i) => {
+    const cx = 540 + (i - (n - 1) / 2) * gap
+    const lit = on[i]; const accent = K.mode === 'lanes' || i === 0
+    g.save(); g.translate(cx, 1688); g.rotate(lit && accent ? -0.05 : 0)
+    rr(-w / 2, -27, w, 54, 14); g.fillStyle = lit ? (accent ? AC : INK) : '#D9D6CC'; g.fill()
+    g.font = `700 28px ${SANS}`; g.fillStyle = lit ? '#fff' : '#8C897F'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(k, 0, 2)
     g.restore()
   })
 }
@@ -309,7 +352,7 @@ function frameAt(t) {
     g.restore()
     if (t >= C.END) outro(t)
     g.save(); g.globalAlpha = gameA
-    FIGURES[EP.figure](t >= C.END ? 0 : s.c, t >= C.END ? 0 : s.c)
+    FIGURES[EP.figure.type](t >= C.END ? REST : s, EP.figure)
     if (t < C.END) keys(s)
     g.restore()
   }
@@ -318,72 +361,7 @@ function frameAt(t) {
   if (EP.brand) pill(EP.brand, 990, 1858, { font: `800 44px ${SANS}`, fill: INK, color: '#fff', h: 84, padX: 34, align: 'right' })
 }
 
-// ================= 声音：全部程序合成 =================
-const CHORDS = [ // C – G – Am – F，每 4 拍换一个
-  { bass: 65.41, tones: [523.25, 659.25, 783.99] },
-  { bass: 98.0, tones: [493.88, 587.33, 783.99] },
-  { bass: 110.0, tones: [440.0, 523.25, 659.25] },
-  { bass: 87.31, tones: [440.0, 523.25, 698.46] }
-]
-async function renderAudio() {
-  const sr = 48000
-  const ac = new OfflineAudioContext(2, Math.ceil(sr * TOTAL), sr)
-  const comp = ac.createDynamicsCompressor(); comp.threshold.value = -16; comp.ratio.value = 4; comp.attack.value = 0.005; comp.release.value = 0.12
-  const master = ac.createGain(); master.gain.value = 0.85
-  master.connect(comp); comp.connect(ac.destination)
-  const noise = ac.createBuffer(1, sr, sr); { const d = noise.getChannelData(0); for (let i = 0; i < sr; i++) d[i] = Math.random() * 2 - 1 }
-  const env = (node, t, v, dur, attack = 0.004) => { const gn = ac.createGain(); gn.gain.setValueAtTime(0.0001, t); gn.gain.exponentialRampToValueAtTime(v, t + attack); gn.gain.exponentialRampToValueAtTime(0.0001, t + dur); node.connect(gn); gn.connect(master); return gn }
-  const osc = (type, f, t, dur) => { const o = ac.createOscillator(); o.type = type; o.frequency.setValueAtTime(f, t); o.start(t); o.stop(t + dur + 0.05); return o }
-  const kick = (t, v) => { const o = osc('sine', 150, t, 0.3); o.frequency.exponentialRampToValueAtTime(46, t + 0.12); env(o, t, v, 0.26) }
-  const nz = (t, v, dur, type, f, q = 0.8) => { const s = ac.createBufferSource(); s.buffer = noise; const fl = ac.createBiquadFilter(); fl.type = type; fl.frequency.value = f; fl.Q.value = q; s.connect(fl); s.start(t, Math.random() * 0.5, dur + 0.05); env(fl, t, v, dur, 0.002) }
-  const hat = (t, v) => nz(t, v, 0.05, 'highpass', 7500)
-  const snare = (t, v) => { nz(t, v, 0.14, 'bandpass', 1900, 0.7); const o = osc('triangle', 190, t, 0.1); env(o, t, v * 0.5, 0.09) }
-  const tick = (t, f, v) => { const o = osc('sine', f, t, 0.08); env(o, t, v, 0.07, 0.002) }
-  const pluck = (t, f, v, dur) => {
-    const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(5200, t); lp.frequency.exponentialRampToValueAtTime(1100, t + dur)
-    osc('triangle', f, t, dur).connect(lp); const o2 = osc('sine', f * 2, t, dur); const g2 = ac.createGain(); g2.gain.value = 0.3; o2.connect(g2); g2.connect(lp)
-    env(lp, t, v, dur, 0.004)
-  }
-  const pad = (t, f, v, dur) => {
-    const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1500
-    ;[-6, 6].forEach((dt) => { const o = osc('sawtooth', f, t, dur + 0.2); o.detune.value = dt; o.connect(lp) })
-    const o3 = osc('sine', f / 2, t, dur + 0.2); o3.connect(lp)
-    const gn = ac.createGain(); gn.gain.setValueAtTime(0.0001, t); gn.gain.exponentialRampToValueAtTime(v, t + 0.03); gn.gain.setValueAtTime(v, t + dur); gn.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.16); lp.connect(gn); gn.connect(master)
-  }
-  const bass = (t, f, v, dur) => { const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 420; osc('sawtooth', f, t, dur).connect(lp); osc('sine', f, t, dur).connect(lp); env(lp, t, v, dur, 0.006) }
-  const sweep = (t, dur, v) => { const s = ac.createBufferSource(); s.buffer = noise; s.loop = true; const fl = ac.createBiquadFilter(); fl.type = 'bandpass'; fl.Q.value = 1.4; fl.frequency.setValueAtTime(500, t); fl.frequency.exponentialRampToValueAtTime(7000, t + dur); s.connect(fl); s.start(t); s.stop(t + dur + 0.05)
-    const gn = ac.createGain(); gn.gain.setValueAtTime(0.0001, t); gn.gain.exponentialRampToValueAtTime(v, t + dur); gn.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.04); fl.connect(gn); gn.connect(master) }
-  const crash = (t, v) => nz(t, v, 0.9, 'highpass', 5000)
-
-  // 倒计时：3、2、1，然后两拍预备
-  for (let k = 5; k >= 3; k--) tick(C.T0 - k * C.b0, 880, 0.5)
-  tick(C.T0 - 2 * C.b0, 1320, 0.55); tick(C.T0 - 1 * C.b0, 1320, 0.4)
-  // 鼓和贝斯跟着拍子走（第 3 关变速时一起变）
-  C.beats.forEach((b, k) => {
-    const next = C.beats[k + 1]; const len = (next ? next.t : C.END) - b.t
-    if (b.prep) { kick(b.t, 0.5); return }
-    const ch = CHORDS[Math.floor(b.i / 4) % 4]
-    kick(b.t, 0.6)
-    bass(b.t, ch.bass * (b.i % 2 ? 2 : 1), 0.34, Math.min(0.3, len * 0.9))
-    if (b.level >= 1) { hat(b.t + len / 2, 0.16); if (b.i % 4 === 2) snare(b.t, 0.3) }
-    if (b.level >= 2) { hat(b.t, 0.1); if (b.i % 2 === 1) snare(b.t, 0.22) }
-  })
-  // 每个方块碰线都有一声：快收是一下拨弦，收住是一个长音
-  C.notes.forEach((n) => {
-    const beat = lastLE(C.beats, n.t); const ch = CHORDS[Math.floor(beat.i / 4) % 4]
-    if (n.type === 'q') { pluck(n.t, ch.tones[[0, 1, 2, 1][n.i % 4]], 0.5, n.tall ? 0.4 : 0.24); if (n.tall) pluck(n.t + n.len, ch.tones[0] / 2, 0.26, 0.3) } // 收一声高的，放一声低的
-    else { pad(n.t, ch.tones[2] / 2, 0.16, n.len); pluck(n.t, ch.tones[2], 0.4, 0.3); tick(n.t + n.len, 1760, 0.22) }
-  })
-  // 换关：一声上扬的扫频 + 镲
-  C.levels.slice(1).forEach((l) => { sweep(l.start - 0.55, 0.55, 0.22); crash(l.start, 0.2) })
-  // 做完：一串上行的琶音
-  crash(C.END, 0.26)
-  ;[523.25, 659.25, 783.99, 1046.5].forEach((f, i) => pluck(C.END + i * 0.11, f, 0.5, 1.6))
-  pad(C.END, 130.81, 0.12, 2.2); pad(C.END, 196.0, 0.08, 2.2)
-  ;[783.99, 1046.5].forEach((f, i) => pluck(SUM_AT + i * 0.12, f, 0.28, 1.2))
-  pad(SUM_AT, 130.81, 0.07, TOTAL - SUM_AT - 0.5); pad(SUM_AT, 164.81, 0.05, TOTAL - SUM_AT - 0.5)
-  return ac.startRendering()
-}
+// 声音在 music.js 里：全部程序合成，每一期用 EP.music 选和弦、鼓、音色
 
 // ================= 编码（和 tools/video 一样：WebCodecs + 自己封装 MP4） =================
 async function makeVideoEncoder() {
@@ -441,6 +419,7 @@ async function encodeVideo(name) {
   let peak = 0; for (let ch = 0; ch < 2; ch++) { const d = abuf.getChannelData(ch); for (let i = 0; i < d.length; i++) peak = Math.max(peak, Math.abs(d[i])) }
   const DRIVE = 2.4; const kk = 0.89 / Math.tanh(DRIVE)
   for (let ch = 0; ch < 2; ch++) { const d = abuf.getChannelData(ch); for (let i = 0; i < d.length; i++) d[i] = Math.tanh(d[i] / peak * DRIVE) * kk }
+  { const d = abuf.getChannelData(0); let e = 0; for (let i = 0; i < d.length; i++) e += d[i] * d[i]; log(`  声音：峰值 ${(0.89).toFixed(2)}，整体响度 ${(10 * Math.log10(e / d.length)).toFixed(1)} dB`) }
   const audio = await encodeAudio(abuf)
   const blob = muxMp4({ width: W, height: H, fps: FPS, avcC: st.avcC, samples: st.vs, keys: st.keys }, audio)
   log(`  ${vcfg.codec} ${st.vs.length} 帧，${(blob.size / 1e6).toFixed(1)} MB，用时 ${((performance.now() - t0) / 1000).toFixed(0)} 秒`)
@@ -450,10 +429,34 @@ async function encodeVideo(name) {
 async function main() {
   const name = Q.get('ep') || 'shoufu'
   await Promise.all([document.fonts.load(`700 54px ${SANS}`), document.fonts.load(`700 54px ${NUM}`)])
-  log(`${EP.title}：${C.notes.length} 次，跟练到 ${C.END.toFixed(1)} 秒，全片 ${TOTAL.toFixed(1)} 秒；各关 ` + C.levels.map((l) => `${l.start.toFixed(1)}–${l.end.toFixed(1)}秒/${l.count}次`).join('，'))
+  log(`${EP.title}：${N} ${UNIT}，跟练到 ${C.END.toFixed(1)} 秒，全片 ${TOTAL.toFixed(1)} 秒；各关 ` + C.levels.map((l) => `${l.start.toFixed(1)}–${l.end.toFixed(1)}秒/${l.count}次`).join('，'))
   await save('workout/' + name + '.json', JSON.stringify({ file: EP.file, total: TOTAL, end: C.END, levels: C.levels, notes: C.notes.length }, null, 1))
+  if (Q.get('mode') === 'audio') { // 只合成声音，报一下原始峰值和每 10 秒的响度
+    const b = await renderAudio(); const d = b.getChannelData(0); let peak = 0; const seg = []
+    for (let i = 0; i < d.length; i += 480000) { let e = 0; const n = Math.min(480000, d.length - i); for (let j = 0; j < n; j++) { e += d[i + j] * d[i + j]; peak = Math.max(peak, Math.abs(d[i + j])) } seg.push((10 * Math.log10(e / n + 1e-12)).toFixed(0)) }
+    log(`  声音 ${name}：原始峰值 ${peak.toFixed(2)}，每 10 秒响度 ${seg.join(' ')} dB`); return
+  }
+  if (COVER) { frameAt(0); await save('workout/cover/' + name + '.jpg', await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.93))); return }
   if (Q.get('mode') === 'stills') {
-    for (const ts of (Q.get('t') || '0').split(',')) { frameAt(+ts); await save('workout/stills/' + ts + '.jpg', await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.9))) }
+    const at = (x) => x.endsWith('%') ? TOTAL * parseFloat(x) / 100 : x[0] === 'e' ? C.END + (+x.slice(1)) : x[0] === 'n' ? (() => { const n = C.notes[Math.min(C.notes.length - 1, +x.slice(1))]; return n.t + n.len * 0.6 })() : +x
+    let list = (Q.get('t') || '0').split(',')
+    if (list[0] === 'auto') { // 自检用：封面、每种动作各一帧、最后一关、已服药、总结
+      const firsts = Object.keys(EP.tokens).map((k) => C.notes.find((n) => n.type === k)).filter(Boolean).map((n) => 'n' + n.i)
+      list = ['0', ...firsts, 'n' + (C.notes.length - 3), 'e1.5', 'e5']
+      await save('workout/stills/' + name + '.txt', list.join(','))
+      // 排版自检：左边「跟着做」和右边「节奏」的字别压到中间的大数字；处方笺上的字别缩得太小
+      g.font = `700 160px ${NUM}`; const nw = g.measureText('0'.repeat(DIGITS)).width; g.font = `500 40px ${NUM}`; const sw = g.measureText('/' + N).width
+      const x0 = 540 - (nw + 14 + sw) / 2 + 10
+      g.font = `700 44px ${SANS}`
+      for (const d of [EP.rest, EP.over, ...Object.values(EP.tokens).map((k) => k.doing)]) if (90 + g.measureText(d).width > x0 - 16) log('  ! 左边太长：' + d)
+      g.font = `700 38px ${SANS}`
+      for (const l of EP.levels) if (990 - g.measureText(l.rhythm).width < x0 + nw + 14 + sw + 16) log('  ! 右边太长：' + l.rhythm)
+      g.font = `500 30px ${SANS}`
+      for (const [k, v] of rxFields()) { const w = g.measureText(v).width; if (w > 624 / 0.8) log(`  ! 处方笺「${k}」太长，字会缩到 ${Math.floor(30 * 624 / w)}px：` + v) }
+      g.font = `700 32px ${SANS}`
+      for (const c of C.cues) if (g.measureText(c.text).width > 800) log('  ! 提示太长：' + c.text)
+    }
+    for (const ts of list) { frameAt(at(ts)); await save('workout/stills/' + name + '_' + ts.replace('%', 'p') + '.jpg', await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.9))) }
   } else await encodeVideo(name)
 }
 main().catch((e) => log('ERR ' + e.stack)).then(() => fetch('/done', { method: 'POST' }))

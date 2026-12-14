@@ -20,21 +20,31 @@ const FULL = { x: 0, y: 0, w: W, h: H }
 const BAND = { x: 0, y: 285, w: W, h: 1350 } // 回忆：上下带黑边的 4:5 画面
 
 // ================= 时间轴 =================
-const chars = (s) => s.replace(/[，。、「」：；！？…—\s]/g, '').length
+const chars = (s) => s.replace(/[，。、「」：；！？…—\s*]/g, '').length
 const lineDur = (s) => s === '|' ? 1.5 : s[0] === '#' ? 2.8 : Math.max(1.8, chars(s) / 3.4 + 0.7)
-const HIDE_COUNTER = new Set(['chapter', 'title', 'black', 'app', 'credits', 'flip'])
+const HIDE_COUNTER = new Set(['chapter', 'title', 'black', 'app', 'cast', 'flip', 'paint'])
+const CUT = Q.get('cut') === 'highlight' ? 'highlight' : 'full'
+// 精华版：按 HIGHLIGHT 从完整版里挑镜头，可以覆盖台词和时长；计数器不显示
+const SOURCE = CUT === 'highlight'
+  ? HIGHLIGHT.map((h) => {
+    const [id, ov] = Array.isArray(h) ? h : [h, {}]
+    const s = SHOTS.find((x) => x[0] === id); if (!s) throw new Error('精华版里的镜号不存在：' + id)
+    const o = { ...(s[3] || {}), counter: null, ...(ov.min ? { min: ov.min } : {}), ...(ov.trans ? { trans: ov.trans } : {}), ...(ov.appear ? { appear: ov.appear } : {}) }
+    if (!ov.trans && /^R[2-7]/.test(id) === false && id !== HIGHLIGHT[0]) o.trans = o.trans === 'cut' ? 'cut' : 'fade'
+    return [id, s[1], ov.lines || s[2], o]
+  })
+  : SHOTS
 let cursor = 0
 let sticky = { grade: 'none', rain: 0, amb: 1, counter: null }
 let lastCount = null
-const TL = SHOTS.map(([id, v, lines, o = {}]) => {
+const TL = SOURCE.map(([id, v, lines, o = {}]) => {
   let t = o.lead !== undefined ? o.lead : 0.5
   const items = lines.map((s) => { const d = lineDur(s); const it = { s, a: t, b: t + d }; t += d; return it }).filter((x) => x.s !== '|')
   const dur = Math.max(o.min || 0, t + 0.8)
   const vis = Array.isArray(v) ? v : [v]
   for (const k of ['grade', 'rain', 'amb']) if (o[k] !== undefined) sticky[k] = o[k]
-  // 计数器：写了就变，没写就沿用；null 隐藏
   let counter = null
-  if (o.counter === null) { sticky.counter = null } else if (o.counter !== undefined) {
+  if (CUT === 'highlight' && vis[0].t !== 'family') { /* 精华版不显示计数 */ } else if (o.counter === null) { sticky.counter = null } else if (o.counter !== undefined) {
     const to = typeof o.counter === 'number' ? o.counter : o.counter.to
     const at = typeof o.counter === 'number' ? 0 : (items[o.counter.line] ? items[o.counter.line].a : 0)
     counter = { from: lastCount === null ? to : lastCount, to, at }
@@ -47,7 +57,8 @@ const TL = SHOTS.map(([id, v, lines, o = {}]) => {
   cursor += dur
   return shot
 })
-const TOTAL = Q.get('cut') ? +Q.get('cut') : cursor
+const TOTAL = cursor
+const MUSIC_FILE = CUT === 'highlight' ? 'music-highlight.wav' : 'music.wav'
 const TRANS = { fade: 0.6, fast: 0.3, dissolve: 1.6, cut: 0 }
 
 // ================= 素材 =================
@@ -75,7 +86,9 @@ function staticKeys() {
     if (x.t === 'fade') { keys.add(x.a); keys.add(x.b) }
     if (x.t === 'flip') { keys.add(x.real); keys.add(x.cartoon) }
     if (x.t === 'family') Object.keys(FAMILY).forEach((k) => keys.add('avatar-' + k))
-    if (x.t === 'credits') x.items.forEach((it) => { if (typeof it.real === 'string') keys.add(it.real); keys.add(it.cartoon) })
+    if (x.t === 'paint') { keys.add(x.a); keys.add(x.b); if (x.screen) keys.add(x.screen) }
+    if (x.t === 'app' && x.zoomOut) keys.add('room-bg')
+    if (x.t === 'cast') x.items.forEach((it) => { if (it.real.t === 'photo') keys.add(it.real.src); keys.add(it.cartoon); if (it.cartoon2) keys.add(it.cartoon2) })
   }
   TL.forEach((s) => walk(s.vis))
   return [...keys]
@@ -127,6 +140,7 @@ function shotAt(t) { let i = TL.findIndex((s) => t < s.start + s.dur); return i 
 async function prepareShot(shot, lt) {
   const { item, ilt, idur } = itemAt(shot, lt)
   if (item.t === 'vid') { const u = frameUrl(item.file, vidTime(item, ilt, idur)); item._bmp = u ? await bitmap(u) : null }
+  if (item.t === 'cast') { const c = castAt(item, ilt); if (c && c.it.real.t === 'vid') { const u = frameUrl(c.it.real.file, c.it.real.in + c.tt); c.it.real._bmp = u ? await bitmap(u) : null } }
 }
 async function prepare(t) {
   const i = shotAt(t); const cur = TL[i]; const lt = t - cur.start
@@ -155,14 +169,27 @@ function drawCover(img, r, from, to, p, fit) {
   g.drawImage(img, Math.max(0, Math.min(iw - sw, fx * iw - sw / 2)), Math.max(0, Math.min(ih - sh, fy * ih - sh / 2)), sw, sh, r.x, r.y, r.w, r.h)
 }
 
+// 调色：饱和度、褐色、亮度、对比度，再叠一层色调 [r, g, b, 透明度]
 const GRADES = {
-  summer: { f: 'saturate(1.12) contrast(1.03)' },
-  autumn: { f: 'sepia(0.22) saturate(1.06) contrast(1.02)', tint: 'rgba(255,180,100,0.07)' },
-  late: { f: 'saturate(0.7) brightness(0.97)', tint: 'rgba(110,140,185,0.09)' },
-  winter: { f: 'saturate(0.32) brightness(0.95) contrast(1.06)', tint: 'rgba(100,140,200,0.12)' },
-  warm: { f: 'saturate(1.18) brightness(1.03)', tint: 'rgba(255,190,120,0.06)' },
-  rewind: { f: 'saturate(0.85) contrast(1.08)', tint: 'rgba(255,60,120,0.04)' },
-  none: { f: 'none' }
+  summer: { sat: 1.12, sep: 0, bri: 1, con: 1.03, tint: [255, 200, 140, 0] },
+  autumn: { sat: 1.06, sep: 0.22, bri: 1, con: 1.02, tint: [255, 180, 100, 0.07] },
+  late: { sat: 0.7, sep: 0, bri: 0.97, con: 1, tint: [110, 140, 185, 0.09] },
+  winter: { sat: 0.32, sep: 0, bri: 0.95, con: 1.06, tint: [100, 140, 200, 0.12] },
+  warm: { sat: 1.18, sep: 0, bri: 1.03, con: 1, tint: [255, 190, 120, 0.06] },
+  none: { sat: 1, sep: 0, bri: 1, con: 1, tint: [0, 0, 0, 0] }
+}
+function mixGrade(a, b, k) {
+  const A = GRADES[a] || GRADES.none, B = GRADES[b] || A; const m = (x, y) => x + (y - x) * k
+  return { sat: m(A.sat, B.sat), sep: m(A.sep, B.sep), bri: m(A.bri, B.bri), con: m(A.con, B.con), tint: A.tint.map((v, i) => m(v, B.tint[i])) }
+}
+// 只把起作用的项交给浏览器（软件渲染下每一项都要整张图算一遍）
+function gradeFilter(gr) {
+  const f = []
+  if (Math.abs(gr.sat - 1) > 0.005) f.push(`saturate(${gr.sat.toFixed(3)})`)
+  if (gr.sep > 0.005) f.push(`sepia(${gr.sep.toFixed(3)})`)
+  if (Math.abs(gr.bri - 1) > 0.005) f.push(`brightness(${gr.bri.toFixed(3)})`)
+  if (Math.abs(gr.con - 1) > 0.005) f.push(`contrast(${gr.con.toFixed(3)})`)
+  return f.length ? f.join(' ') : 'none'
 }
 
 function drawPlaceholder(label, r) {
@@ -219,7 +246,8 @@ function drawFamily(shot, lt, frozen) {
   g.save(); g.filter = GRADES.warm.f; drawCover(IMG['room-bg'], FULL, [0.5, 0.55, 1], [0.5, 0.55, 1], 0); g.restore()
   g.fillStyle = 'rgba(255,190,120,0.06)'; g.fillRect(0, 0, W, H)
   const order = Object.entries(FAMILY).sort((a, b) => a[1][1] - b[1][1])
-  for (const [k, [x, base, size, line]] of order) {
+  for (const [k, [x, base, size, line0]] of order) {
+    const line = shot.o.appear && shot.o.appear[k] !== undefined ? shot.o.appear[k] : line0
     const at = frozen ? -1 : (shot.items[line] ? shot.items[line].a : 0)
     const a = frozen ? 1 : ease((lt - at) / 0.35); if (a <= 0) continue
     const pop = frozen ? 1 : 0.7 + 0.3 * ease((lt - at) / 0.35) + 0.06 * Math.sin(Math.min(1, (lt - at) / 0.5) * Math.PI)
@@ -262,11 +290,89 @@ function drawFlip(v, lt, dur) {
   note(showCartoon ? '卡通的样子' : '真实的样子')
 }
 
+// 笔刷把 A 画成 B（手绘风），再缩进手机屏幕，变成小程序页面
+const PSCREEN = { x: (W - 665) / 2, y: 170, w: 665, h: 665 * 1624 / 750 }
+let MASK = null, LAYER = null
+function drawPaint(v, lt, dur) {
+  if (!MASK) { MASK = document.createElement('canvas'); MASK.width = W; MASK.height = H; LAYER = document.createElement('canvas'); LAYER.width = W; LAYER.height = H }
+  const tp = 2.4, ts = tp + 0.5, te = dur - 0.9 // 画 2.4 秒；停一下；缩进手机
+  const k = Math.max(0, Math.min(1, lt / tp))
+  const m = MASK.getContext('2d'); m.clearRect(0, 0, W, H); m.lineCap = 'round'; m.strokeStyle = '#fff'
+  const N = 9
+  for (let i = 0; i < N; i++) {
+    const s = ease((k * 1.6 - i * 0.07) / 0.9); if (s <= 0) continue
+    const y = (i + 0.5) * H / N + Math.sin(i * 2.3) * 40; m.lineWidth = H / N * 1.55
+    m.beginPath(); m.moveTo(-120, y); for (let x = 0; x <= (W + 240) * s; x += 60) m.lineTo(-120 + x, y + Math.sin(x / 140 + i) * 28); m.stroke()
+  }
+  const l = LAYER.getContext('2d'); l.clearRect(0, 0, W, H)
+  l.globalCompositeOperation = 'source-over'; drawCoverOn(l, IMG[v.b], FULL)
+  l.globalCompositeOperation = 'destination-in'; l.drawImage(MASK, 0, 0); l.globalCompositeOperation = 'source-over'
+  // 缩进手机
+  const z = ease((lt - ts) / Math.max(0.1, te - ts))
+  const rr = { x: PSCREEN.x * z, y: PSCREEN.y * z, w: W + (PSCREEN.w - W) * z, h: H + (PSCREEN.h - H) * z }
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
+  if (z > 0.55) { g.save(); g.globalAlpha *= ease((z - 0.55) / 0.45); phoneFrame(() => {}); g.restore() }
+  g.save(); rrect(rr.x, rr.y, rr.w, rr.h, 46 * z); g.clip()
+  if (z < 1) { drawCover(IMG[v.a], rr, [0.5, 0.5, 1], [0.5, 0.5, 1], 0); g.drawImage(LAYER, rr.x, rr.y, rr.w, rr.h) }
+  if (v.screen && z > 0.7) { g.globalAlpha *= ease((z - 0.7) / 0.3); g.drawImage(IMG[v.screen], 0, 0, 750, 1624, PSCREEN.x, PSCREEN.y, PSCREEN.w, PSCREEN.h) }
+  g.restore()
+}
+function drawCoverOn(ctx, img, r) {
+  const s = Math.max(r.w / img.width, r.h / img.height); const sw = r.w / s, sh = r.h / s
+  ctx.drawImage(img, (img.width - sw) / 2, (img.height - sh) / 2, sw, sh, r.x, r.y, r.w, r.h)
+}
+// 演员表：每人一张卡，像电影片尾
+const CAST_HEAD = 0.4, CAST_CARD = 4.2
+function castAt(v, lt) {
+  const k = Math.floor((lt - CAST_HEAD) / CAST_CARD); if (k < 0 || k >= v.items.length) return null
+  return { k, it: v.items[k], tt: lt - CAST_HEAD - k * CAST_CARD }
+}
+function drawCast(v, lt, dur) {
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
+  const c = castAt(v, lt)
+  if (c) {
+    const { it, tt } = c; const a = Math.min(ease(tt / 0.5), ease((CAST_CARD - tt) / 0.5)); const p = tt / CAST_CARD
+    g.save(); g.globalAlpha *= a
+    g.save(); g.beginPath(); g.rect(BAND.x, BAND.y, BAND.w, BAND.h); g.clip(); g.filter = 'saturate(1.08) brightness(0.92)'
+    if (it.real.t === 'photo') drawCover(IMG[it.real.src], BAND, it.real.from, it.real.to, p)
+    else if (it.real._bmp) drawCover(it.real._bmp, BAND, [0.5, 0.5, 1], [0.5, 0.5, 1.08], p)
+    g.filter = 'none'
+    const gr = g.createLinearGradient(0, BAND.y + BAND.h * 0.45, 0, BAND.y + BAND.h); gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(1, 'rgba(0,0,0,0.85)')
+    g.fillStyle = gr; g.fillRect(BAND.x, BAND.y, BAND.w, BAND.h); drawGrain(BAND, lt); g.restore()
+    const ty = ease((tt - 0.3) / 0.6)
+    g.globalAlpha *= ty; g.textAlign = 'left'; g.textBaseline = 'alphabetic'
+    g.font = `600 34px ${SANS}`; g.fillStyle = 'rgba(240,138,75,0.95)'; g.fillText(it.group, 70, BAND.y + BAND.h - 250 + (1 - ty) * 20)
+    g.font = `400 112px ${HAND}`; g.fillStyle = '#fdf6ec'; g.fillText(it.name, 66, BAND.y + BAND.h - 120 + (1 - ty) * 20)
+    g.font = `400 40px ${HAND}`; g.fillStyle = 'rgba(253,246,236,0.82)'; g.fillText(it.desc, 72, BAND.y + BAND.h - 50 + (1 - ty) * 20)
+    const av = (key, x) => { g.fillStyle = 'rgba(255,253,249,0.92)'; rrect(x, BAND.y + BAND.h + 40, 190, 190, 24); g.fill(); g.drawImage(IMG[key], x + 15, BAND.y + BAND.h + 50, 160, 160) }
+    av(it.cartoon, W - 260); if (it.cartoon2) av(it.cartoon2, W - 470)
+    g.font = `500 28px ${SANS}`; g.fillStyle = 'rgba(255,255,255,0.5)'; g.textAlign = 'left'; g.fillText('小程序里的样子', 70, BAND.y + BAND.h + 140)
+    g.restore()
+  } else if (lt >= CAST_HEAD + v.items.length * CAST_CARD) {
+    const tt = lt - CAST_HEAD - v.items.length * CAST_CARD; const left = dur - CAST_HEAD - v.items.length * CAST_CARD
+    const split = left * 0.55
+    if (tt < split) {
+      g.save(); g.globalAlpha *= Math.min(ease(tt / 0.5), ease((split - tt) / 0.5))
+      v.outro.forEach(([k, val], i) => { centerText(k, `500 34px ${SANS}`, 'rgba(240,138,75,0.95)', 720 + i * 170); centerText(val, `400 62px ${HAND}`, '#fdf6ec', 780 + i * 170) })
+      g.restore()
+    } else {
+      const t2 = tt - split; g.save(); g.globalAlpha *= Math.min(ease(t2 / 0.6), ease((left - split - t2) / 0.6))
+      centerText(v.question, `400 66px ${HAND}`, '#fdf6ec', H / 2); g.restore()
+    }
+  }
+}
+function drawTag(text, r) {
+  g.save(); g.font = `600 34px ${SANS}`; const w = g.measureText(text).width + 40
+  g.fillStyle = 'rgba(255,253,249,0.9)'; rrect(r.x + 40, r.y + 40, w, 60, 30); g.fill()
+  g.fillStyle = '#2b2622'; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(text, r.x + 60, r.y + 71); g.restore()
+}
 function drawItem(shot, item, ilt, idur, r) {
   const p = idur > 0 ? Math.max(0, Math.min(1, ilt / idur)) : 0
   switch (item.t) {
     case 'photo': drawCover(IMG[item.src], r, item.from, item.to, p, item.fit); break
     case 'vid': if (item._bmp) drawCover(item._bmp, r, [0.5, 0.5, 1], [0.5, 0.5, 1], p); break
+    case 'paint': drawPaint(item, ilt, idur); break
+    case 'cast': drawCast(item, ilt, idur); break
     case 'fade': {
       drawCover(IMG[item.a], r, [0.5, 0.5, 1], [0.5, 0.5, 1], 0)
       const a = ease((ilt - item.at) / item.dur)
@@ -281,7 +387,15 @@ function drawItem(shot, item, ilt, idur, r) {
       break
     }
     case 'ph': drawPlaceholder(item.label, r); break
-    case 'app': g.fillStyle = '#000'; g.fillRect(0, 0, W, H); drawApp(item, p); break
+    case 'app': {
+      g.fillStyle = '#000'; g.fillRect(0, 0, W, H); drawApp(item, p)
+      if (item.zoomOut) { // 最后 0.9 秒：手机里的小屋放大回满屏，接全家福
+        const z = ease((ilt - (idur - 0.9)) / 0.9)
+        if (z > 0) { const rr = { x: PSCREEN.x * (1 - z), y: PSCREEN.y * (1 - z), w: PSCREEN.w + (W - PSCREEN.w) * z, h: PSCREEN.h + (H - PSCREEN.h) * z }
+          g.save(); g.globalAlpha *= Math.min(1, z * 2.5); rrect(rr.x, rr.y, rr.w, rr.h, 46 * (1 - z)); g.clip(); g.filter = gradeFilter(GRADES.warm); drawCover(IMG['room-bg'], rr, [0.5, 0.55, 1], [0.5, 0.55, 1], 0); g.restore() }
+      }
+      break
+    }
     case 'chapter':
       g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
       g.globalAlpha *= Math.min(ease(ilt / 0.4), ease((idur - ilt) / 0.4))
@@ -311,6 +425,11 @@ function drawRain(r, t, dir) {
   }
   g.restore()
 }
+function rewindRainTime(lt) { // 0~1.6 秒照常下；1.6~2.6 秒停在空中；之后越来越快地往上飞
+  if (lt < 1.6) return lt
+  if (lt < 2.6) return 1.6
+  return 1.6 - Math.pow(lt - 2.6, 1.7) * 0.9
+}
 function drawSnow(r, t, dir) {
   g.save(); g.fillStyle = 'rgba(255,255,255,0.88)'
   for (let i = 0; i < 180; i++) {
@@ -330,15 +449,14 @@ function makeGrain() {
   }
 }
 function drawGrain(r, t) { g.save(); g.globalAlpha *= 0.06; g.globalCompositeOperation = 'overlay'; g.drawImage(GRAIN[Math.floor(t * 12) % 4], r.x, r.y, r.w, r.h); g.restore() }
-function drawVhs(r, t) {
-  const f = Math.floor(t * FPS)
-  for (let k = 0; k < 2; k++) {
-    const y = r.y + hash(f, k + 20) * (r.h - 60); const h = 18 + hash(f, k + 30) * 50; const dx = (hash(f, k + 40) - 0.5) * 60
-    g.drawImage(cv, r.x, y, r.w, h, r.x + dx, y, r.w, h)
-  }
-  g.save(); g.fillStyle = 'rgba(0,0,0,0.14)'; for (let y = r.y; y < r.y + r.h; y += 4) g.fillRect(r.x, y, r.w, 1.5); g.restore()
-  g.save(); g.globalAlpha *= 0.85; g.font = `700 54px ${SANS}`; g.fillStyle = '#fff'; g.textAlign = 'left'; g.textBaseline = 'middle'
-  g.fillText('◀◀', 60, r.y + 70); g.font = `600 28px ${SANS}`; g.fillText('倒带', 150, r.y + 72); g.restore()
+function drawLeak(r, lt) {
+  const flash = Math.max(0, 1 - lt / 0.45) * 0.45 + 0.1 + 0.04 * Math.sin(lt * 9)
+  g.save(); g.globalCompositeOperation = 'screen'
+  const gr = g.createRadialGradient(r.x + r.w * 0.15, r.y + r.h * 0.3, 0, r.x + r.w * 0.15, r.y + r.h * 0.3, r.w * 0.9)
+  gr.addColorStop(0, `rgba(255,170,90,${flash})`); gr.addColorStop(1, 'rgba(255,120,60,0)')
+  g.fillStyle = gr; g.fillRect(r.x, r.y, r.w, r.h); g.restore()
+  g.save(); const v = g.createRadialGradient(W / 2, r.y + r.h / 2, r.h * 0.3, W / 2, r.y + r.h / 2, r.h * 0.75)
+  v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,0.35)'); g.fillStyle = v; g.fillRect(r.x, r.y, r.w, r.h); g.restore()
 }
 function drawFreezeCard(fz, r, lt) {
   g.save(); g.fillStyle = 'rgba(0,0,0,0.28)'; g.fillRect(r.x, r.y, r.w, r.h)
@@ -369,44 +487,57 @@ function drawCounter(shot, lt, r) {
 function drawSubs(shot, lt, r) {
   const it = shot.items.find((x) => lt >= x.a && lt < x.b); if (!it) return
   const a = Math.min(ease((lt - it.a) / 0.18), ease((it.b - lt) / 0.18))
-  const cap = it.s[0] === '#'; const text = cap ? it.s.slice(1) : it.s
-  const font = cap ? `400 70px ${HAND}` : `700 54px ${SANS}`
-  const rows = wrap(text, font, 940)
-  const base = r === BAND ? 1778 : 1700
-  g.save(); g.globalAlpha *= a; g.font = font; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round'
+  const cap = it.s[0] === '#'; const raw = cap ? it.s.slice(1) : it.s
+  const size = cap ? 70 : 54; const fam = cap ? HAND : SANS; const wt = cap ? 400 : 700
+  // 拆成普通字和关键词，逐字排版、按 940px 换行
+  const chs = []; let hi = false
+  for (let i = 0; i < raw.length; i++) { if (raw[i] === '*' && raw[i + 1] === '*') { hi = !hi; i++; continue } chs.push([raw[i], hi]) }
+  const fontOf = (h) => `${wt} ${h ? Math.round(size * 1.18) : size}px ${fam}`
+  const widthOf = (c) => { g.font = fontOf(c[1]); return g.measureText(c[0]).width }
+  const rows = [[]]; let w = 0
+  for (const c of chs) { const cw = widthOf(c); if (w + cw > 940 && rows[rows.length - 1].length) { rows.push([]); w = 0 } rows[rows.length - 1].push(c); w += cw }
+  const inBand = r.y > 200
+  const base = inBand ? r.y + r.h + (H - r.y - r.h) / 2 : 1700
+  g.save(); g.globalAlpha *= a; g.textAlign = 'left'; g.textBaseline = 'middle'; g.lineJoin = 'round'
   rows.forEach((row, k) => {
-    const y = base + k * (cap ? 88 : 72) - (rows.length - 1) * 30
-    g.strokeStyle = 'rgba(0,0,0,0.85)'; g.lineWidth = cap ? 10 : 11; g.strokeText(row, W / 2, y)
-    g.fillStyle = cap ? '#fdf6ec' : '#ffffff'; g.fillText(row, W / 2, y)
+    const total = row.reduce((n, c) => n + widthOf(c), 0); let x = W / 2 - total / 2
+    const y = base + k * (cap ? 88 : 74) - (rows.length - 1) * 34
+    for (const c of row) {
+      g.font = fontOf(c[1]); g.strokeStyle = 'rgba(0,0,0,0.85)'; g.lineWidth = cap ? 10 : 11; g.strokeText(c[0], x, y)
+      g.fillStyle = c[1] ? '#ffb070' : (cap ? '#fdf6ec' : '#ffffff'); g.fillText(c[0], x, y); x += widthOf(c)
+    }
   })
   g.restore()
 }
 
 let SUBS = !Q.get('nosubs'); let MARK = !Q.get('nomark')
-const NO_GRADE = new Set(['app', 'chapter', 'title', 'credits', 'flip', 'family'])
+const NO_GRADE = new Set(['app', 'chapter', 'title', 'cast', 'flip', 'family', 'paint'])
 function drawShot(shot, lt) {
   const o = shot.o
   g.save(); g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
-  let r = shot.mem ? BAND : FULL
-  if (o.bars === 'retract') {
-    const k = ease((lt - (shot.dur - 1.5)) / 1.2)
-    r = { x: 0, y: BAND.y * (1 - k), w: W, h: BAND.h + (H - BAND.h) * k }
-  }
   const at = itemAt(shot, lt)
+  let r = shot.mem ? BAND : FULL
+  const lerpRect = (A, B, k) => ({ x: 0, y: A.y + (B.y - A.y) * k, w: W, h: A.h + (B.h - A.h) * k })
+  const fadeK = at.item.t === 'fade' ? ease((at.ilt - at.item.at) / at.item.dur) : ease(lt / 1.4)
+  if (o.bars === 'enter') r = lerpRect(FULL, BAND, fadeK)
+  if (o.bars === 'exit') r = lerpRect(BAND, FULL, fadeK)
+  if (o.bars === 'retract') r = lerpRect(BAND, FULL, ease((lt - (shot.dur - 1.5)) / 1.2))
   g.save(); g.beginPath(); g.rect(r.x, r.y, r.w, r.h); g.clip()
   const graded = !NO_GRADE.has(at.item.t)
-  const gr = GRADES[o.rewind ? 'rewind' : shot.grade] || GRADES.none
-  let filter = graded ? gr.f : 'none'
+  const gr = o.gradeTo ? mixGrade(shot.grade, o.gradeTo, at.item.t === 'fade' ? fadeK : ease(lt / shot.dur)) : mixGrade(shot.grade, shot.grade, 0)
+  let filter = graded ? gradeFilter(gr) : 'none'
   if (graded && (o.grey || o.ungrey)) { const k = ease(lt / shot.dur); filter = (filter === 'none' ? '' : filter + ' ') + `grayscale(${o.grey ? k : 1 - k})` }
   g.filter = filter
   drawItem(shot, at.item, at.ilt, at.idur, r)
   g.filter = 'none'
-  if (graded && gr.tint) { g.fillStyle = gr.tint; g.fillRect(r.x, r.y, r.w, r.h) }
-  if (o.rainfx) drawRain(r, lt, o.rainfx === 'up' ? -1 : 1)
+  if (graded && gr.tint[3] > 0.001) { g.fillStyle = `rgba(${gr.tint.slice(0, 3).map(Math.round).join(',')},${gr.tint[3].toFixed(3)})`; g.fillRect(r.x, r.y, r.w, r.h) }
+  if (o.rainfx === 'rewind') drawRain(r, rewindRainTime(lt), 1)
+  else if (o.rainfx) drawRain(r, lt, o.rainfx === 'up' ? -1 : 1)
   if (o.snow) drawSnow(r, lt, o.snow === 'up' ? -1 : 1)
-  if (shot.mem) drawGrain(r, shot.start + lt)
+  if (r.y > 1 && graded) drawGrain(r, shot.start + lt)
   if (at.frozen) drawFreezeCard(shot.freeze, r, lt)
-  if (o.rewind && at.item.t !== 'black') drawVhs(r, lt)
+  if (o.rewind) drawLeak(r, lt)
+  if (at.item.tag && !at.frozen) drawTag(at.item.tag, r)
   g.restore()
   drawCounter(shot, lt, r)
   if (SUBS) drawSubs(shot, lt, r)
@@ -460,12 +591,39 @@ function wavBlob(buf) {
   for (let i = 0; i < n; i++) for (let c = 0; c < ch; c++) { const v = Math.max(-1, Math.min(1, data[c][i])); out.setInt16(o, v < 0 ? v * 0x8000 : v * 0x7fff, true); o += 2 }
   return new Blob([out.buffer], { type: 'audio/wav' })
 }
+// 视频原声：每段视频在片子里出现的那几秒，把它自己的声音压低放进去（倒放的也倒着放）
+const ORIG = {}
+async function addOriginal(ctx, out) {
+  const spans = []
+  for (const s of TL) {
+    const fz = s.freeze ? s.freeze.dur : 0; const total = s.dur - fz; const sum = s.w.reduce((a, b) => a + b, 0)
+    let acc = s.start + fz
+    s.vis.forEach((it, i) => {
+      const d = total * s.w[i] / sum
+      if (it.t === 'vid') spans.push({ file: it.file, at: acc, dur: d, from: it.end !== undefined ? it.end - d * it.rate : it.in, reverse: !!it.reverse, gain: s.o.orig !== undefined ? s.o.orig : SETTINGS.origVolume })
+      if (it.t === 'cast') it.items.forEach((c, k) => { if (c.real.t === 'vid') spans.push({ file: c.real.file, at: s.start + CAST_HEAD + k * CAST_CARD, dur: CAST_CARD, from: c.real.in, reverse: false, gain: SETTINGS.origVolume }) })
+      acc += d
+    })
+  }
+  for (const sp of spans) {
+    if (sp.gain <= 0) continue
+    if (!(sp.file in ORIG)) { try { ORIG[sp.file] = await ctx.decodeAudioData(await (await fetch(videoUrl(sp.file))).arrayBuffer()) } catch (e) { ORIG[sp.file] = null; log('  ' + sp.file + ' 没有可用的原声') } }
+    const buf = ORIG[sp.file]; if (!buf) continue
+    const sr = buf.sampleRate; const a = Math.max(0, Math.floor(sp.from * sr)); const n = Math.min(buf.length - a, Math.floor(sp.dur * sr)); if (n <= 0) continue
+    const seg = ctx.createBuffer(buf.numberOfChannels, n, sr)
+    for (let c = 0; c < buf.numberOfChannels; c++) { const src = buf.getChannelData(c).subarray(a, a + n); const dst = seg.getChannelData(c); if (sp.reverse) for (let i = 0; i < n; i++) dst[i] = src[n - 1 - i]; else dst.set(src) }
+    const node = ctx.createBufferSource(); node.buffer = seg; const gn = ctx.createGain()
+    gn.gain.setValueAtTime(0, sp.at); gn.gain.linearRampToValueAtTime(sp.gain, sp.at + 0.15); gn.gain.setValueAtTime(sp.gain, sp.at + Math.max(0.16, n / sr - 0.15)); gn.gain.linearRampToValueAtTime(0, sp.at + n / sr)
+    node.connect(gn); gn.connect(out); node.start(sp.at)
+  }
+}
 async function renderAudio(withMusic) {
   const octx = new OfflineAudioContext(2, Math.ceil(48000 * TOTAL), 48000)
   buildAudio(octx, 0, octx.destination)
   await addSfx(octx, octx.destination)
+  await addOriginal(octx, octx.destination)
   if (withMusic) {
-    const mb = await octx.decodeAudioData(await (await fetch(BUILD + 'music.wav')).arrayBuffer())
+    const mb = await octx.decodeAudioData(await (await fetch(BUILD + MUSIC_FILE)).arrayBuffer())
     const ms = octx.createBufferSource(); ms.buffer = mb; const mg = octx.createGain(); mg.gain.value = SETTINGS.musicVolume
     ms.connect(mg); mg.connect(octx.destination); ms.start(0)
   }
@@ -531,10 +689,14 @@ async function encodeVideo() {
   }
   await st.enc.flush(); st.enc.close()
   log(`  画面编完：${st.vs.length} 帧，用时 ${((performance.now() - t0) / 1000).toFixed(0)} 秒`)
-  const audio = await encodeAudio(await renderAudio(!!Q.get('music')))
-  const blob = muxMp4({ width: W, height: H, fps: FPS, avcC: st.avcC, samples: st.vs, keys: st.keys }, audio)
-  log(`  样片 ${(blob.size / 1e6).toFixed(1)} MB`)
-  await save(Q.get('out') || 'video.mp4', blob)
+  // 同一份画面出两个版本：带合成配乐的，和不带配乐的（正式配乐在剪映里加）
+  const out = Q.get('out') || 'video.mp4'
+  for (const [withMusic, name] of [[true, out], [false, out.replace(/\.mp4$/, '-nomusic.mp4')]]) {
+    const audio = await encodeAudio(await renderAudio(withMusic))
+    const blob = muxMp4({ width: W, height: H, fps: FPS, avcC: st.avcC, samples: st.vs, keys: st.keys }, audio)
+    log(`  ${withMusic ? '带配乐' : '无配乐'} ${(blob.size / 1e6).toFixed(1)} MB`)
+    await save(name, blob)
+  }
 }
 // 单个镜头：不带转场、字幕、声音，方便在剪映里逐段替换
 async function encodeClips() {
@@ -554,7 +716,7 @@ function describe(v) {
   return x.map((it) => ({
     ph: () => '【待实拍】' + it.label.replace(/\n/g, '，'), photo: () => '照片：' + it.src.replace(/^cats\//, ''), vid: () => '视频：' + it.file + (it.reverse ? '（倒放）' : ''),
     fade: () => it.a + ' → ' + it.b, app: () => it.note || ('小程序：' + it.src), title: () => '标题「' + it.text + '」', chapter: () => '章节卡「' + it.text + '」',
-    family: () => it.frozen ? '全家福定格' : '全家福', flip: () => '真实 ↔ 卡通', credits: () => '片尾：真实与卡通并排', text: () => '文字「' + it.text + '」'
+    family: () => it.frozen ? '全家福定格' : '全家福', flip: () => '真实 ↔ 卡通', cast: () => '演员表', paint: () => '照片画成小屋，缩进手机', text: () => '文字「' + it.text + '」'
   }[it.t] || (() => '黑屏'))()).join(' / ')
 }
 async function main() {
@@ -564,11 +726,10 @@ async function main() {
   const walk = (x) => { if (!x || typeof x !== 'object') return; if (Array.isArray(x)) return x.forEach(walk); if (x.t === 'vid') files.add(x.file); if (x.real && x.real.vid) files.add(x.real.vid); Object.values(x).forEach(walk) }
   TL.forEach((s) => walk(s.vis))
   for (const f of files) await loadFrameIndex(f)
-  for (const s of TL) for (const v of s.vis) if (v.t === 'credits') for (const it of v.items) if (it.real && it.real.vid && frameUrl(it.real.vid, it.real.at)) it._bmp = await bitmap(frameUrl(it.real.vid, it.real.at))
   await Promise.all([document.fonts.load(`700 54px ${SANS}`), document.fonts.load(`400 70px ${HAND}`)])
   log(`总长 ${TOTAL.toFixed(1)} 秒，${TL.length} 个镜头`)
-  await save('timeline.json', JSON.stringify({
-    total: TOTAL, name: SETTINGS.name, chapters: CHAPTERS, music: MUSIC,
+  await save(CUT === 'highlight' ? 'timeline-highlight.json' : 'timeline.json', JSON.stringify({
+    total: TOTAL, name: SETTINGS.name, cut: CUT, chapters: CHAPTERS, music: CUT === 'highlight' ? HIGHLIGHT_MUSIC : MUSIC,
     shots: TL.map((s) => ({ id: s.id, start: +s.start.toFixed(2), dur: +s.dur.toFixed(2), trans: s.trans, desc: describe(s.vis),
       lines: s.items.map((x) => ({ s: x.s, a: +x.a.toFixed(2), b: +x.b.toFixed(2) })) }))
   }, null, 1))
@@ -576,7 +737,7 @@ async function main() {
   if (mode === 'stills') {
     for (const ts of (Q.get('t') || '0').split(',')) { await prepare(+ts); frameAt(+ts); await save('stills/' + ts + '.jpg', await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.82))) }
   } else if (mode === 'clips') await encodeClips()
-  else if (mode === 'ambience') { const octx = new OfflineAudioContext(2, Math.ceil(48000 * TOTAL), 48000); buildAudio(octx, 0, octx.destination); await addSfx(octx, octx.destination); await save('ambience.wav', wavBlob(await octx.startRendering())) }
+  else if (mode === 'ambience') { const octx = new OfflineAudioContext(2, Math.ceil(48000 * TOTAL), 48000); buildAudio(octx, 0, octx.destination); await addSfx(octx, octx.destination); await addOriginal(octx, octx.destination); await save('ambience.wav', wavBlob(await octx.startRendering())) }
   else if (mode === 'video') await encodeVideo()
 }
 main().catch((e) => log('ERR ' + e.stack)).then(() => fetch('/done', { method: 'POST' }))
