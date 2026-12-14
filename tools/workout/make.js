@@ -13,6 +13,7 @@ const fs = require('fs')
 const path = require('path')
 process.env.CHROME_PROFILE = process.env.CHROME_PROFILE || '_workout' // 自己用一个浏览器配置目录，不和 tools/video 同时跑时抢
 const { runPage, BUILD, REPO } = require('../video/server')
+const { synth } = require('./voice')
 
 ;(async () => {
   const [ep = 'shoufu', cmd = '成片', arg] = process.argv.slice(2)
@@ -30,7 +31,14 @@ const { runPage, BUILD, REPO } = require('../video/server')
   await runPage(page, `ep=${ep}&mode=cover`)
   fs.copyFileSync(path.join(BUILD, 'workout', 'cover', ep + '.jpg'), path.join(outDir, '封面', info().file + '.jpg'))
   if (cmd === '封面') { console.log(`  → video-drafts/工位跟练/封面/${info().file}.jpg`); return }
-  await runPage(page, `ep=${ep}&mode=video`, { timeout: 1800 })
+  // 女声播报：先让页面列出这一期要念的词，合成成 WAV，渲染时再混进去
+  if (process.env.WORKOUT_VOICE !== 'off') {
+    const vdir = path.join(BUILD, 'workout', 'voice')
+    await runPage(page, `ep=${ep}&mode=voice`)
+    fs.writeFileSync(path.join(vdir, ep + '.json'), JSON.stringify(synth(JSON.parse(fs.readFileSync(path.join(vdir, ep + '.cues.json'), 'utf8')), vdir)))
+  }
+  if (cmd === '试听') { await runPage(page, `ep=${ep}&mode=audio`, { timeout: 300 }); return }
+  await runPage(page, `ep=${ep}&mode=video${process.env.WORKOUT_VOICE === 'off' ? '&voice=0' : ''}`, { timeout: 1800 })
   fs.copyFileSync(path.join(BUILD, 'workout', ep + '.mp4'), path.join(outDir, info().file + '.mp4'))
   console.log(`  → video-drafts/工位跟练/${info().file}.mp4（${info().total.toFixed(1)} 秒，用时 ${Math.round((Date.now() - t0) / 1000)} 秒）`)
 })().catch((e) => { console.error('✗ ' + e.message); process.exit(1) })

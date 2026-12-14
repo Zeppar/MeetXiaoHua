@@ -18,14 +18,43 @@ function parseChords(M) {
   })
 }
 
+// 读 make.js 事先合成好的女声片段：掐掉头尾的静音，按时间点排好；撞在一起的留优先级高的
+let VOICE_LOG = ''
+async function loadVoice(ac) {
+  if (Q.get('voice') === '0') return []
+  const dir = '/tools/video/build/workout/voice/'
+  const idx = await fetch(dir + (Q.get('ep') || 'shoufu') + '.json').then((r) => (r.ok ? r.json() : null)).catch(() => null)
+  if (!idx) return []
+  const bufs = {}
+  for (const [text, file] of Object.entries(idx)) {
+    const buf = await ac.decodeAudioData(await (await fetch(dir + file)).arrayBuffer()); const d = buf.getChannelData(0)
+    let peak = 0; for (let i = 0; i < d.length; i++) peak = Math.max(peak, Math.abs(d[i]))
+    let a = 0; while (a < d.length && Math.abs(d[a]) < peak * 0.02) a++
+    let b = d.length - 1; while (b > a && Math.abs(d[b]) < peak * 0.006) b-- // 尾音很轻，别掐掉
+    let e = 0; for (let i = a; i <= b; i++) e += d[i] * d[i]
+    const rms = Math.sqrt(e / (b - a + 1)) || 1
+    // 每句拉到差不多一样响（按平均响度，不按峰值：有的字峰值尖、有的句子整体轻）
+    bufs[text] = { buf, off: Math.max(0, a / buf.sampleRate - 0.01), dur: (b - a) / buf.sampleRate + 0.05, gain: Math.min(0.15 / rms, 1.5 / peak) }
+  }
+  const kept = []
+  for (const c of voiceCues().sort((x, y) => x.pri - y.pri)) {
+    const v = bufs[c.text]; if (!v) continue
+    const start = Math.max(0.02, c.mode === 'end' ? c.t - v.dur : c.t)
+    if (c.pri > 0 && kept.some((k) => start < k.start + k.dur + 0.12 && k.start < start + v.dur + 0.12)) continue // 倒计时和结束那句一定念
+    kept.push({ ...v, text: c.text, start })
+  }
+  return kept.sort((x, y) => x.start - y.start)
+}
+
 async function renderAudio() {
   const M = Object.assign({ key: 0, prog: 'C G Am F', per: 4, drums: 'four', bass: 'octave', lead: 'pluck', swing: 0 }, EP.music || {})
   const CH = parseChords(M)
   const sr = 48000
   const ac = new OfflineAudioContext(2, Math.ceil(sr * TOTAL), sr)
   const comp = ac.createDynamicsCompressor(); comp.threshold.value = -16; comp.ratio.value = 4; comp.attack.value = 0.005; comp.release.value = 0.12
-  const master = ac.createGain(); master.gain.value = 0.85
-  master.connect(comp); comp.connect(ac.destination)
+  const out = ac.createGain(); out.gain.value = 0.85
+  out.connect(comp); comp.connect(ac.destination)
+  const master = ac.createGain(); master.connect(out) // 配乐这一路；女声播报时把它压低
   const noise = ac.createBuffer(1, sr, sr); { const d = noise.getChannelData(0); for (let i = 0; i < sr; i++) d[i] = Math.random() * 2 - 1 }
   const env = (node, t, v, dur, attack = 0.004) => { const gn = ac.createGain(); gn.gain.setValueAtTime(0.0001, t); gn.gain.exponentialRampToValueAtTime(v, t + attack); gn.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(dur, attack + 0.01)); node.connect(gn); gn.connect(master); return gn }
   const sus = (node, t, v, dur, attack = 0.03, rel = 0.16) => { const gn = ac.createGain(); gn.gain.setValueAtTime(0.0001, t); gn.gain.exponentialRampToValueAtTime(v, t + attack); gn.gain.setValueAtTime(v, t + Math.max(dur, attack)); gn.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(dur, attack) + rel); node.connect(gn); gn.connect(master) }
@@ -141,6 +170,13 @@ async function renderAudio() {
     ;[up4[2], up4[3]].forEach((f, i) => lead(SUM_AT + i * 0.12, f, 0.28, 1.2))
     pad(SUM_AT, fin.tones[0] / 4, 0.07, TOTAL - SUM_AT - 0.5); pad(SUM_AT, fin.tones[1] / 4, 0.05, TOTAL - SUM_AT - 0.5)
   })
+  // 女声播报：直接进总线，不跟着配乐一起被压低
+  const said = await loadVoice(ac)
+  said.forEach((v) => {
+    const src = ac.createBufferSource(); src.buffer = v.buf; const gn = ac.createGain(); gn.gain.value = v.gain; src.connect(gn); gn.connect(out); src.start(v.start, v.off, v.dur)
+    master.gain.setTargetAtTime(0.4, Math.max(0, v.start - 0.1), 0.04); master.gain.setTargetAtTime(1, v.start + v.dur, 0.12)
+  })
+  VOICE_LOG = said.map((v) => `${v.start.toFixed(1)}s「${v.text}」`).join(' ')
   jobs.sort((a, b) => a[0] - b[0])
   const WIN = 2; let k = 0
   const runUntil = (T) => { while (k < jobs.length && jobs[k][0] < T) jobs[k++][1]() }

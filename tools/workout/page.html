@@ -20,15 +20,17 @@ const save = (name, body) => fetch('/save?name=' + encodeURIComponent(name), { m
 // ================= 谱面 =================
 function build() {
   const b0 = 60 / EP.bpm
-  const T0 = 3.0 + 2 * b0 // 开场 3 秒 + 2 拍预备
+  // 开场：先停几秒看处方笺、听女声念今日药方（EP.lead，默认 5 秒），再「准备」、3-2-1 三拍、2 拍预备
+  const T0 = (EP.lead || 5.0) + 0.9 + 5 * b0
   let cur = T0; let beatIdx = 0; let num = 0
-  const notes = [], beats = [], cues = [], levels = []
+  const notes = [], beats = [], cues = [], levels = [], parts = []
   for (let k = -2; k < 0; k++) beats.push({ t: T0 + k * b0, i: k, prep: true, level: 0, bpm: EP.bpm })
   EP.levels.forEach((lv, li) => {
     const L = { i: li, name: lv.name, rhythm: lv.rhythm, start: cur, count: 0 }
     lv.parts.forEach((p) => {
       const bpm = p.bpm || EP.bpm; const b = 60 / bpm
       if (p.cue) cues.push({ t: cur - 0.6, text: p.cue }) // 提前一点弹出来，来得及反应
+      parts.push({ t: cur, bpm, pattern: p.pattern, level: li, first: lv.parts[0] === p })
       for (let r = 0; r < (p.repeat || 1); r++) for (const tok of p.pattern.trim().split(/\s+/)) {
         const def = EP.tokens[tok[0]]
         if (tok[0] !== '-' && !def) throw new Error('谱面里有没定义的动作：' + tok)
@@ -53,13 +55,40 @@ function build() {
   })
   cues[0].t = 0
   const byLane = EP.lanes.map((_, li) => notes.filter((n) => n.lanes.includes(li)))
-  return { T0, END: cur, notes, beats, cues, levels, b0, byLane, N: num }
+  return { T0, END: cur, notes, beats, cues, levels, parts, b0, byLane, N: num }
 }
 const C = build()
 const N = C.N, DIGITS = String(N).length, UNIT = EP.unit || '次'
 const ATK = EP.attack || 0.16, REL = EP.release || 0.22
 const TOTAL = C.END + 7.2
 const DONE_AT = C.END + 0.25, SUM_AT = C.END + 3.5
+
+// ================= 女声播报 =================
+// 四处会念：倒计时、换节奏（换关 / 关里换花样 / 加速）、快结束、结束。每一期可以在 EP.voice 里改词：{ intro, last, lastN, done, off }
+// mode：start = 在 t 开口；end = 在 t 之前念完。pri 越小越优先，两句撞在一起时留优先的
+function voiceCues() {
+  const V = EP.voice || {}; if (V.off) return []
+  const out = []; const zh = { 2: '两', 3: '三', 5: '五', 10: '十' }
+  out.push({ text: V.intro || `今日药方，${EP.rx.name}。${EP.title.replace(/\s+/g, '')}。`, t: 0.5, mode: 'start', pri: 1 })
+  out.push({ text: '准备', t: C.T0 - 5 * C.b0 - 0.15, mode: 'end', pri: 1 })
+  ;['三', '二', '一'].forEach((s, i) => out.push({ text: s, t: C.T0 - (5 - i) * C.b0, mode: 'start', pri: 0 }))
+  out.push({ text: '开始', t: C.T0 - 2 * C.b0, mode: 'start', pri: 0 })
+  C.levels.forEach((l, i) => { if (i) out.push({ text: `第${'一二三四五'[i]}关，${l.name}`, t: l.start - 0.15, mode: 'end', pri: 1 }) })
+  C.parts.forEach((p, i) => {
+    if (p.first) return
+    const prev = C.parts[i - 1]
+    if (p.bpm > prev.bpm) out.push({ text: '加速', t: p.t - 0.15, mode: 'end', pri: 3 })
+    else if (p.pattern !== prev.pattern) out.push({ text: '换节奏', t: p.t - 0.15, mode: 'end', pri: 3 })
+  })
+  const counted = C.notes.filter((n) => n.counted)
+  const K = V.lastN || (N >= 40 ? 10 : N >= 20 ? 5 : 2)
+  const word = UNIT === '次' ? (EP.figure.mode === 'breath' ? '次' : '个') : UNIT
+  const lastT = counted[N - K].t - 0.15
+  for (let i = out.length - 1; i >= 0; i--) if (out[i].pri === 3 && out[i].t > lastT) out.splice(i, 1) // 念过「最后几个」就不再喊换节奏、加速
+  out.push({ text: V.last || `最后${zh[K] || K}${word}`, t: lastT, mode: 'end', pri: 2 })
+  out.push({ text: V.done || '完成！今日已服药', t: C.END + 0.3, mode: 'start', pri: 0 })
+  return out
+}
 
 // ================= 小工具 =================
 const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x))
@@ -188,6 +217,7 @@ function intro(t, alpha) {
   else {
     fit(EP.hook, 540, 1506, 36, 700, INK, 900, 'center')
     const cx = 540, cy = 1618, r = 70
+    g.globalAlpha *= ease((t - (C.T0 - 5 * C.b0 - 1.0)) / 0.3) // 圆环到喊「准备」时才出现，前面几秒只看处方笺
     g.lineWidth = 8; g.strokeStyle = FAINT; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.stroke()
     const k = (t - (C.T0 - 5 * C.b0)) / C.b0 // 0..3
     if (k >= 0) {
@@ -420,6 +450,7 @@ async function encodeVideo(name) {
   const DRIVE = 2.4; const kk = 0.89 / Math.tanh(DRIVE)
   for (let ch = 0; ch < 2; ch++) { const d = abuf.getChannelData(ch); for (let i = 0; i < d.length; i++) d[i] = Math.tanh(d[i] / peak * DRIVE) * kk }
   { const d = abuf.getChannelData(0); let e = 0; for (let i = 0; i < d.length; i++) e += d[i] * d[i]; log(`  声音：峰值 ${(0.89).toFixed(2)}，整体响度 ${(10 * Math.log10(e / d.length)).toFixed(1)} dB`) }
+  log('  播报：' + (VOICE_LOG || '无'))
   const audio = await encodeAudio(abuf)
   const blob = muxMp4({ width: W, height: H, fps: FPS, avcC: st.avcC, samples: st.vs, keys: st.keys }, audio)
   log(`  ${vcfg.codec} ${st.vs.length} 帧，${(blob.size / 1e6).toFixed(1)} MB，用时 ${((performance.now() - t0) / 1000).toFixed(0)} 秒`)
@@ -431,9 +462,11 @@ async function main() {
   await Promise.all([document.fonts.load(`700 54px ${SANS}`), document.fonts.load(`700 54px ${NUM}`)])
   log(`${EP.title}：${N} ${UNIT}，跟练到 ${C.END.toFixed(1)} 秒，全片 ${TOTAL.toFixed(1)} 秒；各关 ` + C.levels.map((l) => `${l.start.toFixed(1)}–${l.end.toFixed(1)}秒/${l.count}次`).join('，'))
   await save('workout/' + name + '.json', JSON.stringify({ file: EP.file, total: TOTAL, end: C.END, levels: C.levels, notes: C.notes.length }, null, 1))
+  if (Q.get('mode') === 'voice') { await save('workout/voice/' + name + '.cues.json', JSON.stringify(voiceCues().map((c) => c.text))); return } // 给 make.js 列出要合成的词
   if (Q.get('mode') === 'audio') { // 只合成声音，报一下原始峰值和每 10 秒的响度
     const b = await renderAudio(); const d = b.getChannelData(0); let peak = 0; const seg = []
     for (let i = 0; i < d.length; i += 480000) { let e = 0; const n = Math.min(480000, d.length - i); for (let j = 0; j < n; j++) { e += d[i + j] * d[i + j]; peak = Math.max(peak, Math.abs(d[i + j])) } seg.push((10 * Math.log10(e / n + 1e-12)).toFixed(0)) }
+    log('  播报：' + (VOICE_LOG || '无'))
     log(`  声音 ${name}：原始峰值 ${peak.toFixed(2)}，每 10 秒响度 ${seg.join(' ')} dB`); return
   }
   if (COVER) { frameAt(0); await save('workout/cover/' + name + '.jpg', await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.93))); return }
