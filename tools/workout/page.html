@@ -65,7 +65,7 @@ function pill(s, cx, cy, o = {}) {
   const { font = `600 30px ${SANS}`, padX = 30, h = 62, fill = null, stroke = null, color = INK, lw = 3, scale = 1, alpha = 1, align = 'center' } = o
   g.save(); g.globalAlpha *= alpha; g.font = font
   const w = g.measureText(s).width + padX * 2
-  const x0 = align === 'left' ? cx : cx - w / 2
+  const x0 = align === 'left' ? cx : align === 'right' ? cx - w : cx - w / 2
   g.translate(x0 + w / 2, cy); g.scale(scale, scale)
   rr(-w / 2, -h / 2, w, h, h / 2)
   if (fill) { g.fillStyle = fill; g.fill() }
@@ -314,7 +314,8 @@ function frameAt(t) {
     g.restore()
   }
   text(EP.caption, 540, 1790, `500 34px ${SANS}`, INK, 'center')
-  if (EP.brand) text(EP.brand, 990, 1860, `700 30px ${SANS}`, INK, 'right')
+  // 水印：画面右下角
+  if (EP.brand) pill(EP.brand, 990, 1858, { font: `800 44px ${SANS}`, fill: INK, color: '#fff', h: 84, padX: 34, align: 'right' })
 }
 
 // ================= 声音：全部程序合成 =================
