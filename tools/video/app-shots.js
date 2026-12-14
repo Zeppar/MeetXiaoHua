@@ -233,16 +233,23 @@ const HILL = {
   zhi: { body: '#fbf6ee', belly: '#ffffff', stripe: '#3a322c', patch: '#3a322c', pattern: 'calico', head: 'round', pose: 'loaf', tail: 'wrap', eyes: 'open' },
   hei: { body: '#2e2a28', belly: '#fbf7f0', stripe: '#1f1c1a', pattern: 'tuxedo', head: 'chubby', pose: 'sit', tail: 'up', eyes: 'smile' },
   bai: { body: '#fbf6ee', belly: '#ffffff', stripe: '#d8cfc2', pattern: 'solid', head: 'fluffy', pose: 'lie', tail: 'curl', eyes: 'smile' },
-  hua: { ...TABBY, eyes: 'smile' }
+  hua: { ...TABBY, eyes: 'smile' },
+  xxb: { body: '#fbf6ee', belly: '#ffffff', stripe: '#e2d9cc', pattern: 'solid', head: 'round', pose: 'sit', tail: 'up', eyes: 'open' },
+  xxh: { body: '#2e2a28', belly: '#3a3532', stripe: '#1f1c1a', pattern: 'solid-dark', head: 'round', pose: 'sit', tail: 'curl', eyes: 'open' },
+  riben: { body: '#2b2725', belly: '#fbf7f0', stripe: '#1f1c1a', pattern: 'tuxedo', head: 'chubby', pose: 'loaf', tail: 'wrap', eyes: 'open' }
 }
+// 大黄狗、老母鸡不是猫，卡通形象用手画的 SVG（和全家福里一样）
+const svgUri = (f) => 'data:image/svg+xml;base64,' + fs.readFileSync(path.join(__dirname, 'assets', f)).toString('base64')
 const now2 = Date.now(); const DAY = 86400e3
 const mk = (id, name, breed, coat, i, extra) => ({ _id: id, _openid: 'me', name, breed, coat, cutoutPath: av(coat), shotAt: now2 - (200 - i * 30) * DAY, createdAt: now2 - (200 - i * 30) * DAY,
-  placeText: '后山', geo: null, note: '', intimacy: [70, 40, 45, 55, 60][i], memoryCount: 0, encounterCount: [60, 30, 40, 45, 25][i], lastSeenAt: now2 - i * DAY,
+  placeText: '后山', geo: null, note: '', intimacy: [70, 40, 45, 55, 60, 20, 20, 15, 12, 10][i], memoryCount: 0, encounterCount: [60, 30, 40, 45, 25, 8, 8, 12, 9, 15][i], lastSeenAt: now2 - i * DAY,
   mattingFailed: false, memorial: false, memorialAt: 0, fromAlbum: false, photoIdentities: [], recordStats: {}, ...extra })
 cards.length = 0
 cards.push(mk('c0', '大老猫', '狸花猫', HILL.lao, 0), mk('c1', '小痣', '中华田园猫', HILL.zhi, 1), mk('c2', '小黑', '奶牛猫', HILL.hei, 2),
-  mk('c3', '小白', '白猫', HILL.bai, 3), mk('c4', '小花', '狸花猫', HILL.hua, 4, { memorial: true, memorialAt: now2 - 40 * DAY }))
-Object.assign(user, { displayCardId: 'c0', roomMateIds: ['c3', 'c4'], stats: { cardCount: 5, breedCount: 4, memoryCount: 0 } })
+  mk('c3', '小白', '白猫', HILL.bai, 3), mk('c4', '小花', '狸花猫', HILL.hua, 4, { memorial: true, memorialAt: now2 - 40 * DAY }),
+  mk('c5', '小小白', '白猫', HILL.xxb, 5), mk('c6', '小小黑', '黑猫', HILL.xxh, 6), mk('c7', '日本猫', '奶牛猫', HILL.riben, 7),
+  mk('c8', '大黄狗', '大黄狗', HILL.lao, 8, { cutoutPath: svgUri('dog.svg') }), mk('c9', '老母鸡', '老母鸡', HILL.lao, 9, { cutoutPath: svgUri('hen.svg') }))
+Object.assign(user, { displayCardId: 'c0', roomMateIds: ['c3', 'c4'], stats: { cardCount: 10, breedCount: 7, memoryCount: 0 } })
 
 const hideChrome = '.sb,.capsule{display:none!important}'
 ;(async () => {

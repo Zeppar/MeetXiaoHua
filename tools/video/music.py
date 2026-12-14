@@ -14,7 +14,7 @@ START = {s['id']: s['start'] for s in doc['shots']}
 
 # —— 段落：从哪个镜头开始用什么风格 ——
 PLAN = [tuple(x) for x in doc['music']]  # 来自 storyboard.js 的 MUSIC
-STYLE_VOL = {'silent': 0, 'hush': 0.26, 'intro': 0.55, 'gentle': 0.7, 'rain': 0.45, 'lift': 0.85, 'light': 0.72,
+STYLE_VOL = {'silent': 0, 'stop': 0, 'hush': 0.26, 'intro': 0.55, 'gentle': 0.7, 'rain': 0.45, 'lift': 0.85, 'light': 0.72,
              'tender': 0.66, 'hope': 0.6, 'sparse': 0.42, 'rewind': 0.95, 'finale': 0.88, 'resolve': 0.8}
 PROG = {
     'intro': ['Am', 'F', 'C', 'G'], 'gentle': ['Am', 'F', 'C', 'G'], 'rain': ['Am', 'Em', 'F', 'Em'],
@@ -161,15 +161,23 @@ vol = np.convolve(np.pad(vol, (k, k), mode='edge'), np.ones(k) / k, mode='same')
 # 镜 24（小花得猫瘟）前要干净地停下：提前 0.6 秒拉到 0
 # 进入静音段时要干净地停下：在静音段开始前 0.6 秒拉到 0
 for idx, (sid, st) in enumerate(PLAN):
-    if st != 'silent' or idx == 0:
+    if st not in ('silent', 'stop') or idx == 0:
         continue
     a = START[sid]
     b = START[PLAN[idx + 1][0]] if idx + 1 < len(PLAN) else TOTAL
     m = (grid > a - 0.6) & (grid < b)
-    vol[m] = np.minimum(vol[m], np.clip((a - grid[m]) / 0.6, 0, 1))
+    fall = 0.05 if st == 'stop' else 0.6  # stop：戛然而止
+    vol[m] = np.minimum(vol[m], np.clip((a - grid[m]) / fall, 0, 1))
 env = np.interp(times, grid, vol)
 env *= np.clip((TOTAL - times) / 4.5, 0, 1)
 env *= np.clip(times / 1.5, 0, 1)  # 开头 1.5 秒淡入
+# 倒带段越来越强，最后一下最响，紧接着 stop
+for idx, (sid, st) in enumerate(PLAN):
+    if st == 'rewind':
+        a = START[sid]
+        b = START[PLAN[idx + 1][0]] if idx + 1 < len(PLAN) else TOTAL
+        m = (times >= a) & (times < b)
+        env[m] *= 0.35 + 0.9 * ((times[m] - a) / max(0.1, b - a)) ** 1.4
 L *= env
 R *= env
 L = L[: int(TOTAL * SR)]

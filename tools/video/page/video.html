@@ -22,7 +22,7 @@ const BAND = { x: 0, y: 285, w: W, h: 1350 } // 回忆：上下带黑边的 4:5 
 // ================= 时间轴 =================
 const chars = (s) => s.replace(/[，。、「」：；！？…—\s*]/g, '').length
 const lineDur = (s) => s === '|' ? 1.5 : s[0] === '#' ? 2.8 : Math.max(1.8, chars(s) / 3.4 + 0.7)
-const HIDE_COUNTER = new Set(['chapter', 'title', 'black', 'app', 'cast', 'flip', 'paint'])
+const HIDE_COUNTER = new Set(['chapter', 'title', 'black', 'app', 'cast', 'flip', 'paint', 'code', 'flash'])
 const CUT = Q.get('cut') === 'highlight' ? 'highlight' : 'full'
 // 精华版：按 HIGHLIGHT 从完整版里挑镜头，可以覆盖台词和时长；计数器不显示
 const SOURCE = CUT === 'highlight'
@@ -83,7 +83,7 @@ function staticKeys() {
     if (Array.isArray(x)) return x.forEach(walk)
     if (x.t === 'photo' || x.t === 'app' || x.t === 'card') keys.add(x.src)
     if (x.top) keys.add(x.top)
-    if (x.t === 'fade') { keys.add(x.a); keys.add(x.b) }
+    if (x.t === 'fade') { if (typeof x.a === 'string') keys.add(x.a); if (typeof x.b === 'string') keys.add(x.b) }
     if (x.t === 'flip') { keys.add(x.real); keys.add(x.cartoon) }
     if (x.t === 'family') Object.keys(FAMILY).forEach((k) => keys.add('avatar-' + k))
     if (x.t === 'paint') { keys.add(x.a); keys.add(x.b); if (x.screen) keys.add(x.screen) }
@@ -140,6 +140,7 @@ function shotAt(t) { let i = TL.findIndex((s) => t < s.start + s.dur); return i 
 async function prepareShot(shot, lt) {
   const { item, ilt, idur } = itemAt(shot, lt)
   if (item.t === 'vid') { const u = frameUrl(item.file, vidTime(item, ilt, idur)); item._bmp = u ? await bitmap(u) : null }
+  if (item.t === 'fade') for (const x of [item.a, item.b]) if (x && x.t === 'vid') { const u = frameUrl(x.file, vidTime(x, ilt, idur)); x._bmp = u ? await bitmap(u) : null }
   if (item.t === 'cast') { const c = castAt(item, ilt); if (c && c.it.real.t === 'vid') { const u = frameUrl(c.it.real.file, c.it.real.in + c.tt); c.it.real._bmp = u ? await bitmap(u) : null } }
 }
 async function prepare(t) {
@@ -361,6 +362,32 @@ function drawCast(v, lt, dur) {
     }
   }
 }
+// 编辑器：一行行打出代码，光标跟着走
+const KW = /\b(const|let|var|function|return|if|else|for|while|of|in|new|module|exports|require|async|await|true|false|null|undefined)\b/
+function drawCode(v, lt) {
+  g.fillStyle = '#1e1e1e'; g.fillRect(0, 0, W, H)
+  g.fillStyle = '#2d2d2d'; g.fillRect(0, 0, W, 150)
+  ;['#ff5f57', '#febc2e', '#28c840'].forEach((c, i) => { g.fillStyle = c; g.beginPath(); g.arc(60 + i * 44, 92, 13, 0, Math.PI * 2); g.fill() })
+  g.font = `500 30px ${SANS}`; g.fillStyle = '#c8c8c8'; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(v.title, 210, 94)
+  const text = v._text || ''; const n = Math.min(text.length, Math.floor(160 + lt * 40))
+  const shown = text.slice(0, n).split('\n')
+  const LH = 46, top = 200, rows = 30
+  const first = Math.max(0, shown.length - rows)
+  g.font = `400 29px Consolas, "Courier New", monospace`
+  for (let i = first; i < shown.length; i++) {
+    const y = top + (i - first) * LH
+    g.fillStyle = '#6e7681'; g.textAlign = 'right'; g.fillText(String(i + 1), 86, y)
+    g.textAlign = 'left'
+    let x = 112; const line = shown[i]
+    // 简单上色：注释、字符串、关键字、数字
+    const parts = line.match(/(\/\/.*|\/\*.*|^\s*\*.*|'[^']*'?|`[^`]*`?|\b\d+(\.\d+)?\b|\b\w+\b|\s+|.)/g) || []
+    for (const p of parts) {
+      g.fillStyle = /^(\/\/|\/\*|\s*\*)/.test(p) ? '#6a9955' : /^['`]/.test(p) ? '#ce9178' : KW.test(p) && /^\w+$/.test(p) ? '#569cd6' : /^\d/.test(p) ? '#b5cea8' : '#d4d4d4'
+      g.fillText(p, x, y); x += g.measureText(p).width; if (x > W - 30) break
+    }
+    if (i === shown.length - 1 && Math.floor(lt * 2.2) % 2 === 0) { g.fillStyle = '#aeafad'; g.fillRect(Math.min(x, W - 40), y - 18, 3, 36) }
+  }
+}
 function drawTag(text, r) {
   g.save(); g.font = `600 34px ${SANS}`; const w = g.measureText(text).width + 40
   g.fillStyle = 'rgba(255,253,249,0.9)'; rrect(r.x + 40, r.y + 40, w, 60, 30); g.fill()
@@ -374,9 +401,16 @@ function drawItem(shot, item, ilt, idur, r) {
     case 'paint': drawPaint(item, ilt, idur); break
     case 'cast': drawCast(item, ilt, idur); break
     case 'fade': {
-      drawCover(IMG[item.a], r, [0.5, 0.5, 1], [0.5, 0.5, 1], 0)
+      const side = (x) => { const im = typeof x === 'string' ? IMG[x] : x._bmp; if (im) drawCover(im, r, [0.5, 0.5, 1], [0.5, 0.5, 1], 0) }
+      side(item.a)
       const a = ease((ilt - item.at) / item.dur)
-      if (a > 0) { g.save(); g.globalAlpha *= a; drawCover(IMG[item.b], r, [0.5, 0.5, 1], [0.5, 0.5, 1], 0); g.restore() }
+      if (a > 0) { g.save(); g.globalAlpha *= a; side(item.b); g.restore() }
+      break
+    }
+    case 'code': drawCode(item, ilt); break
+    case 'flash': { // 白闪：一下全白，很快暗下去，剩下半秒黑
+      g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
+      const a = 1 - ease(ilt / 0.42); if (a > 0) { g.fillStyle = `rgba(255,255,255,${a})`; g.fillRect(0, 0, W, H) }
       break
     }
     case 'text': {
@@ -476,7 +510,7 @@ function drawFreezeCard(fz, r, lt) {
 function drawCounter(shot, lt, r) {
   const c = shot.counter; if (!c || shot.vis[0].frozen) return
   const k = c.from === c.to ? 1 : ease((lt - c.at) / 0.6)
-  const y = r === FULL ? 150 : Math.max(120, r.y - 140)
+  const y = 150
   g.save(); g.textAlign = 'left'; g.textBaseline = 'middle'; g.shadowColor = 'rgba(0,0,0,0.6)'; g.shadowBlur = 12
   g.font = `500 28px ${SANS}`; g.fillStyle = 'rgba(255,255,255,0.72)'; g.fillText('后山的猫', 60, y)
   g.font = `400 88px ${HAND}`
@@ -496,8 +530,7 @@ function drawSubs(shot, lt, r) {
   const widthOf = (c) => { g.font = fontOf(c[1]); return g.measureText(c[0]).width }
   const rows = [[]]; let w = 0
   for (const c of chs) { const cw = widthOf(c); if (w + cw > 940 && rows[rows.length - 1].length) { rows.push([]); w = 0 } rows[rows.length - 1].push(c); w += cw }
-  const inBand = r.y > 200
-  const base = inBand ? r.y + r.h + (H - r.y - r.h) / 2 : 1700
+  const base = 1760 // 固定位置：画幅变化时字幕不跟着跑；回忆画幅下正好在下面的黑边里
   g.save(); g.globalAlpha *= a; g.textAlign = 'left'; g.textBaseline = 'middle'; g.lineJoin = 'round'
   rows.forEach((row, k) => {
     const total = row.reduce((n, c) => n + widthOf(c), 0); let x = W / 2 - total / 2
@@ -511,7 +544,7 @@ function drawSubs(shot, lt, r) {
 }
 
 let SUBS = !Q.get('nosubs'); let MARK = !Q.get('nomark')
-const NO_GRADE = new Set(['app', 'chapter', 'title', 'cast', 'flip', 'family', 'paint'])
+const NO_GRADE = new Set(['app', 'chapter', 'title', 'cast', 'flip', 'family', 'paint', 'code', 'flash'])
 function drawShot(shot, lt) {
   const o = shot.o
   g.save(); g.fillStyle = '#000'; g.fillRect(0, 0, W, H)
@@ -600,6 +633,7 @@ async function addOriginal(ctx, out) {
     let acc = s.start + fz
     s.vis.forEach((it, i) => {
       const d = total * s.w[i] / sum
+      if (it.t === 'fade' && it.b && it.b.t === 'vid') spans.push({ file: it.b.file, at: acc + it.at, dur: d - it.at, from: it.b.end - d * it.b.rate + it.at, reverse: false, gain: s.o.orig !== undefined ? s.o.orig : SETTINGS.origVolume })
       if (it.t === 'vid') spans.push({ file: it.file, at: acc, dur: d, from: it.end !== undefined ? it.end - d * it.rate : it.in, reverse: !!it.reverse, gain: s.o.orig !== undefined ? s.o.orig : SETTINGS.origVolume })
       if (it.t === 'cast') it.items.forEach((c, k) => { if (c.real.t === 'vid') spans.push({ file: c.real.file, at: s.start + CAST_HEAD + k * CAST_CARD, dur: CAST_CARD, from: c.real.in, reverse: false, gain: SETTINGS.origVolume }) })
       acc += d
@@ -715,7 +749,7 @@ function describe(v) {
   const x = Array.isArray(v) ? v : [v]
   return x.map((it) => ({
     ph: () => '【待实拍】' + it.label.replace(/\n/g, '，'), photo: () => '照片：' + it.src.replace(/^cats\//, ''), vid: () => '视频：' + it.file + (it.reverse ? '（倒放）' : ''),
-    fade: () => it.a + ' → ' + it.b, app: () => it.note || ('小程序：' + it.src), title: () => '标题「' + it.text + '」', chapter: () => '章节卡「' + it.text + '」',
+    fade: () => [it.a, it.b].map((x) => typeof x === 'string' ? x : '视频 ' + x.file).join(' → '), code: () => '写代码：' + it.title, flash: () => '白闪', app: () => it.note || ('小程序：' + it.src), title: () => '标题「' + it.text + '」', chapter: () => '章节卡「' + it.text + '」',
     family: () => it.frozen ? '全家福定格' : '全家福', flip: () => '真实 ↔ 卡通', cast: () => '演员表', paint: () => '照片画成小屋，缩进手机', text: () => '文字「' + it.text + '」'
   }[it.t] || (() => '黑屏'))()).join(' / ')
 }
@@ -726,6 +760,7 @@ async function main() {
   const walk = (x) => { if (!x || typeof x !== 'object') return; if (Array.isArray(x)) return x.forEach(walk); if (x.t === 'vid') files.add(x.file); if (x.real && x.real.vid) files.add(x.real.vid); Object.values(x).forEach(walk) }
   TL.forEach((s) => walk(s.vis))
   for (const f of files) await loadFrameIndex(f)
+  for (const s of TL) for (const v of s.vis) if (v.t === 'code') v._text = await (await fetch(v.file)).text()
   await Promise.all([document.fonts.load(`700 54px ${SANS}`), document.fonts.load(`400 70px ${HAND}`)])
   log(`总长 ${TOTAL.toFixed(1)} 秒，${TL.length} 个镜头`)
   await save(CUT === 'highlight' ? 'timeline-highlight.json' : 'timeline.json', JSON.stringify({

@@ -13,6 +13,7 @@
  *   fade('图A', '图B', { at: 1, dur: 2 })              图 A 慢慢变成图 B（P 掉猫的空镜就是这么用的）
  *   app('home', { note: '画面上方的小字' })            小程序截图（build/shots 里）
  *   paint('图A', '图B')                                笔刷把图 A 画成图 B，再缩小进手机，变成小程序页面
+ *   { t: 'code', file: '/路径.js' } 编辑器里一行行打出代码   { t: 'flash' } 白闪后黑屏
  *   black / { t: 'title' } / { t: 'chapter' } / { t: 'family' } / { t: 'flip' } / { t: 'cast' } / { t: 'text' }
  *
  * 台词：'普通一句' 口播（底部字幕）；'#一句' 只上字幕不念；'|' 停顿 1.5 秒；**关键词** 字幕里放大、变橙色
@@ -34,6 +35,13 @@ const IMAGES = {
   'v1-end': '/video-drafts/空镜/开场最后一帧_原图.png',
   'v1-empty': '/video-drafts/空镜/开场最后一帧_去掉猫.png',
   'room-bg': '/tools/video/build/family-bg.jpg', // P 掉猫的老照片做成小屋画风（stylize.py 生成）
+  // 「现在」：冷色铅笔素描（winter.py 生成）。回忆是有颜色的照片，现在是褪了色的素描
+  'hill-now': '/video-drafts/空镜/冬天_后山.jpg',
+  'hill-now2': '/video-drafts/空镜/冬天_后山2.jpg',
+  'steps-now': '/video-drafts/空镜/冬天_台阶.jpg',
+  'bowl-now': '/video-drafts/空镜/冬天_饭盆.jpg',
+  grave: '/video-drafts/空镜/埋小花的地方.jpg',
+  'xh-album': '/video-drafts/空镜/手机相册_小花.png',
   map: '/docs/intro/shots/05-map.png',
   pet: '/docs/intro/shots/07-pet.png',
   friends: '/docs/intro/shots/10-friends.png'
@@ -47,9 +55,9 @@ const app = (src, extra) => ({ t: 'app', src, ...extra })
 const paint = (a, b, o = {}) => ({ t: 'paint', a, b, ...o })
 const black = { t: 'black' }
 const chapter = (text) => ({ t: 'chapter', text })
-// 「现在」：冬天、满屏、偏冷。冬天的后山先用 P 掉猫的开场画面顶着，拍好了放 video-drafts/补拍/镜1.jpg 就会换掉
+// 「现在」：冬天、满屏、冷色素描。拍到了真的冬天后山，放 video-drafts/补拍/镜1.jpg 这样就会换掉
 const NOW = { present: true, grade: 'winter' }
-const NOW_HILL = photo('v1-empty', [0.5, 0.55, 1], [0.5, 0.55, 1.06])
+const NOW_HILL = photo('hill-now', [0.5, 0.5, 1], [0.5, 0.5, 1.06])
 
 // 结尾画面外那一声猫叫（video-drafts/声音/ 里挑一个）
 const MEOW = '候选猫叫1_大佬猫下山找吃的_9.4秒'
@@ -57,10 +65,10 @@ const MEOW = '候选猫叫1_大佬猫下山找吃的_9.4秒'
 const SHOTS = [
   // ———————— 序章 · 山空了：现在 → 回忆 → 现在 ————————
   ['0', black, [], { min: 2.6, trans: 'cut', rain: 0.35, amb: 0.5, sfx: [[0.5, '敲碗_两下', 0.9]], counter: null }],
-  ['1', NOW_HILL, ['这是我家后山。'], { ...NOW, rainfx: 'down', min: 4.2, trans: 'fade' }],
-  ['1b', fade('v1-empty', 'v1-end', { at: 0.6, dur: 2.6 }), ['从夏天到冬天，', '这里前前后后，住过**七只猫**。'], { bars: 'enter', grade: 'winter', gradeTo: 'summer', rain: 0, trans: 'cut' }],
-  ['1c', vid('三只猫又在吃饭.mp4', { end: 14.5 }), [], { min: 4, grade: 'summer', trans: 'cut' }],
-  ['2', fade('v1-end', 'v1-empty', { at: 0.4, dur: 2.4 }), ['|', '今天，最后一只也走了。'], { bars: 'exit', grade: 'summer', gradeTo: 'winter', rain: 0.3, trans: 'cut' }],
+  ['1', photo('hill-now', [0.5, 0.5, 1.08], [0.5, 0.5, 1]), ['这是我家后山。'], { ...NOW, rainfx: 'down', min: 4.2, trans: 'fade' }],
+  // 同一个画面：素描慢慢上色，变成那段夏天的视频，猫在吃饭（视频停在第 14.5 秒，正好是下一镜的第一帧）
+  ['1b', fade('hill-now', vid('三只猫又在吃饭.mp4', { end: 14.5 }), { at: 0.8, dur: 3.4 }), ['从夏天到冬天，', '这里前前后后，住过**七只猫**。', '|'], { bars: 'enter', grade: 'winter', gradeTo: 'summer', rain: 0, trans: 'cut', min: 9 }],
+  ['2', fade('v1-end', 'hill-now', { at: 0.4, dur: 2.6 }), ['|', '今天，最后一只也走了。'], { bars: 'exit', grade: 'summer', gradeTo: 'winter', rain: 0.3, trans: 'cut' }],
   ['3', NOW_HILL, ['|', '其中有一只，我只认识了**一个月**。', '|', '后来，我用自己的方式，', '把它们留在了身边。'], { ...NOW, rainfx: 'down', trans: 'cut' }],
   ['4', { t: 'title', text: '后山的猫', sub: '七只猫，和一个冬天' }, [], { min: 4.5, rain: 0, amb: 0.8 }],
 
@@ -99,7 +107,7 @@ const SHOTS = [
 
   // ———————— 第四章 · 小花 ————————
   ['c4', chapter('四 · 小花'), [], { min: 1.8, grade: 'autumn' }],
-  ['26', ph('路边那个大电箱'), ['那天我出门溜达，', '路边的大电箱旁边，', '蹲着一只狸花猫。']],
+  ['26', black, ['那天我出门溜达，', '路边的大电箱旁边，', '蹲着一只狸花猫。']],
   ['27', vid('脚不好的小花.mp4'), ['它的腿坏了，', '就那样，一直待在那里。']],
   ['28', [photo('cats/小花看你.jpg'), photo('cats/开心的小花.jpg', [0.5, 0.42, 1], [0.5, 0.42, 1.18])], ['我把它带回了家，', '给它起名，叫**小花**。'], { w: [1, 1.4] }],
   ['29', [photo('cats/小花开心的吃猫条2.jpg'), photo('cats/小花开心的吃猫条3.png'), vid('小花很开心.mp4')], ['那一个月，', '它大概吃掉了这辈子最多的猫条。']],
@@ -109,12 +117,12 @@ const SHOTS = [
   ['33', [photo('cats/午睡的小花.jpg'), photo('cats/小花困了.jpg')], ['那时候我不知道，', '|', '这是它**最后的一个月**。']],
   ['34', black, ['小花得了**猫瘟**。'], { trans: 'cut', amb: 0, lead: 1, min: 4 }],
   ['35', black, ['我把它送到医院，', '|', '没能救回来。', '|'], { trans: 'cut' }],
-  ['36', ph('后山远景，埋它的地方\n不用拍清楚'), ['我把它埋在了后山。', '离它的好朋友小白，不远。', '|'], { amb: 0.4 }],
+  ['36', photo('grave', [0.62, 0.5, 1.05], [0.62, 0.5, 1.18]), ['我把它埋在了后山。', '离它的好朋友小白，不远。', '|'], { amb: 0.4 }],
 
   // ———————— 第五章 · 遇见小花猫 ————————
   ['c5', chapter('五 · 遇见小花猫'), [], { min: 1.8, grade: 'none', counter: null, amb: 0.7 }],
-  ['37', ph('手机录屏：相册里小花的照片\n往上滑，几张就到头'), ['后来我翻手机，', '它的照片，就这么几张。']],
-  ['38', ph('你在电脑前写代码\n只拍手和屏幕'), ['我怕有一天，', '连它长什么样，都记不清了。', '|', '我想用自己的方式，', '把它们留在身边。', '所以，我做了一个小程序。']],
+  ['37', app('xh-album', { note: '手机相册', scroll: [0, 'auto'] }), ['后来我翻手机，', '它的照片，就这么几张。'], { present: true }],
+  ['38', { t: 'code', file: '/miniprogram/utils/pet-session.js', title: 'pet-session.js — 遇见小花猫' }, ['我怕有一天，', '连它长什么样，都记不清了。', '|', '我想用自己的方式，', '把它们留在身边。', '所以，我做了一个小程序。'], { present: true }],
   ['39', app('home', { note: '小程序首页' }), ['名字叫，**遇见小花猫**。', '|', '小花，就是它。']],
   ['40', app('camera', { note: '拍一张照片' }), ['在路上遇见一只猫，拍下来，', '它就变成一张贴纸。']],
   ['41', { t: 'flip', real: 'cats/小白在思考.jpg', crop: [0.5, 0.56, 1.35], cartoon: 'avatar-bai', name: '小白' }, ['可以是它**真实**的样子，', '也可以，变成**卡通**。']],
@@ -131,32 +139,37 @@ const SHOTS = [
 
   // ———————— 第七章 · 最后一场雨 ————————
   ['c7', chapter('七 · 最后一场雨'), [], { min: 1.8, grade: 'winter', rain: 0.6, amb: 0.5 }],
-  ['49', ph('后山空镜（冬天）\n雨是后期加的'), ['那天，下了**降温前的最后一场雨**。'], { ...NOW, rainfx: 'down', rain: 1 }],
-  ['49b', ph('小白常待的地方，空着（冬天）\n雨是后期加的'), ['雨停了，天就冷了。', '|', '小白，也走了。'], { ...NOW, rainfx: 'down', rain: 0.4, counter: { to: 0, line: 1 } }],
-  ['49c', ph('小白常待的地方，空着（冬天）'), ['后山的猫，', '好像总是在下雨的时候离开。'], { ...NOW, rain: 0 }],
-  ['50', ph('喂食的碗，碗里有粮（冬天）'), ['#碗里的粮，还是满的。'], NOW],
-  ['51', ph('你站在后山的背影（冬天）'), ['后山，空了。', '|'], NOW],
+  ['49', photo('hill-now2', [0.5, 0.5, 1], [0.5, 0.5, 1.08]), ['那天，下了**降温前的最后一场雨**。'], { ...NOW, rainfx: 'down', rain: 1 }],
+  ['49b', photo('steps-now', [0.5, 0.5, 1], [0.5, 0.52, 1.08]), ['雨停了，天就冷了。', '|', '小白，也走了。'], { ...NOW, rainfx: 'down', rain: 0.4, counter: { to: 0, line: 1 } }],
+  ['49c', photo('steps-now', [0.5, 0.52, 1.08], [0.5, 0.55, 1.16]), ['后山的猫，', '好像总是在下雨的时候离开。'], { ...NOW, rain: 0, trans: 'cut' }],
+  ['50', photo('bowl-now', [0.45, 0.4, 1], [0.45, 0.38, 1.1]), ['#碗里的粮，还是满的。', '后山，空了。', '|'], NOW],
 
   // ———————— 倒带：同一个画面里雨停住，再倒着往天上飞 ————————
   ['R1', NOW_HILL, ['如果时间能倒着走——', '|'], { ...NOW, rainfx: 'rewind', rain: 0.5, trans: 'dissolve', counter: 0 }],
-  ['R2', photo('cats/小白在思考.jpg', [0.5, 0.55, 1.3], [0.5, 0.55, 1]), [], { min: 1.9, rewind: true, bars: 'enter', grade: 'winter', gradeTo: 'late', rainfx: 'up', rain: 0.2, counter: 1, trans: 'fast' }],
-  ['R3', vid('大佬猫下山找吃的.mp4', { in: 8, reverse: true }), [], { min: 1.6, rewind: true, grade: 'late', counter: 2, trans: 'fast' }],
-  ['R4', [{ t: 'text', text: '小花得了猫瘟。', reverse: true }, vid('小白和小花一起在树上玩.mp4', { in: 2, reverse: true })], [], { min: 1.8, rewind: true, grade: 'autumn', counter: 4, trans: 'fast' }],
-  ['R5', photo('cats/小痣.jpg', [0.45, 0.72, 1.3], [0.45, 0.72, 1]), [], { min: 1.1, rewind: true, rainfx: 'up', grade: 'summer', counter: 3, trans: 'fast' }],
-  ['R6', photo('cats/小小白和小小黑.jpg', [0.52, 0.42, 2.2], [0.52, 0.42, 1.6]), [], { min: 1, rewind: true, ungrey: true, counter: 6, trans: 'fast' }],
-  ['R6b', [photo('cats/小白来找我玩.jpg'), photo('cats/小花看你.jpg'), photo('cats/一家三口.jpg')], [], { min: 1.6, rewind: true, counter: 6, trans: 'fast' }],
-  ['R7', photo('v1-end', [0.5, 0.5, 1.2], [0.5, 0.5, 1], { settle: true }), [], { min: 4.2, bars: 'retract', grade: 'summer', counter: 6, trans: 'fast' }],
+  // 越倒越快：每一镜比上一镜短，最后一串照片秒切，到最快的那一下白闪 + 敲碗，戛然而止，再切回我家后山
+  ['R2', photo('cats/小白在思考.jpg', [0.5, 0.55, 1.3], [0.5, 0.55, 1]), [], { min: 1.6, rewind: true, bars: 'enter', grade: 'winter', gradeTo: 'late', rainfx: 'up', rain: 0.2, counter: 1, trans: 'fast' }],
+  ['R3', vid('大佬猫下山找吃的.mp4', { in: 8, reverse: true }), [], { min: 1.3, rewind: true, grade: 'late', counter: 2, trans: 'fast' }],
+  ['R4', [{ t: 'text', text: '小花得了猫瘟。', reverse: true }, vid('小白和小花一起在树上玩.mp4', { in: 2, reverse: true })], [], { min: 1.3, rewind: true, grade: 'autumn', counter: 4, trans: 'cut' }],
+  ['R5', photo('cats/小痣.jpg', [0.45, 0.72, 1.3], [0.45, 0.72, 1]), [], { min: 0.8, rewind: true, rainfx: 'up', grade: 'summer', counter: 3, trans: 'cut' }],
+  ['R6', photo('cats/小小白和小小黑.jpg', [0.52, 0.42, 2.2], [0.52, 0.42, 1.6]), [], { min: 0.7, rewind: true, ungrey: true, counter: 6, trans: 'cut' }],
+  ['R6b', [
+    photo('cats/小花看你.jpg'), photo('cats/大佬猫询问晚饭时间.jpg'), photo('cats/日本猫开始侦查.png', [0.5, 0.5, 1], [0.5, 0.5, 1], { fit: 'contain' }), photo('cats/小白吃猫条.jpg'),
+    photo('cats/小花的美照.JPG'), photo('cats/通缉令.jpg', [0.5, 0.5, 1], [0.5, 0.5, 1], { fit: 'contain' }), photo('cats/小痣和小小黑.jpg'), photo('cats/小花和小白变成了好朋友.jpg'),
+    photo('cats/小时候的小黑.jpg'), photo('cats/年轻的大老猫.jpg'), photo('cats/小小白和小痣小时候.png'), photo('cats/一家三口.jpg'), photo('cats/家庭聚会.jpg')
+  ], [], { min: 2.6, rewind: true, counter: 6, trans: 'cut', w: [1.6, 1.4, 1.25, 1.1, 1, 0.9, 0.8, 0.7, 0.6, 0.52, 0.45, 0.4, 0.36] }],
+  ['R7', { t: 'flash' }, [], { min: 1.1, trans: 'cut', counter: null, rain: 0, amb: 0, sfx: [[0, '敲碗_一下', 1]] }],
 
   // ———————— 尾声 · 全家福 ————————
-  ['52', photo('mountain', [0.5, 0.62, 1.2], [0.5, 0.55, 1]), ['小程序里的那座后山，', '就是照着这张照片画的。'], { present: true, trans: 'dissolve', counter: null, amb: 0.6 }],
+  ['52', photo('mountain', [0.5, 0.55, 1], [0.5, 0.55, 1.05]), ['小程序里的那座后山，', '就是照着这张照片画的。'], { present: true, grade: 'summer', trans: 'cut', counter: null, amb: 0.6 }],
   ['53', fade('mountain', 'mountain-empty', { at: 1.6, dur: 2.4 }), ['画的时候，', '我把照片里的猫，一只只擦掉了。'], { present: true, grade: 'summer', trans: 'cut' }],
   ['53b', paint('mountain-empty', 'room-bg', { screen: 'room-0' }), ['再把它，画成了小程序里的小屋。'], { present: true, trans: 'cut', min: 6.5 }],
   ['53c', app('room-0', { note: '小程序里的后山小屋', zoomOut: true }), ['|', '今天，我想把它们，', '一只只放回去。'], { present: true, trans: 'cut' }],
   ['54', { t: 'family' }, ['大老猫。', '小痣，小黑，小白。', '雨里没回来的，小小白和小小黑。', '小花。', '还有偷饭的日本猫，', '大黄狗，', '和来查岗的老母鸡。', '|', '来，看镜头。'], { present: true, grade: 'warm', counter: 10, trans: 'cut', sfx: [[-0.35, '快门', 1]] }],
   ['55', { t: 'family', frozen: true }, [], { present: true, trans: 'cut', min: 3.8 }],
-  ['56', NOW_HILL, ['一场雨，一场寒。', '冬天，就真的来了。'], { ...NOW, counter: null, trans: 'dissolve' }],
-  ['57', photo('mountain', [0.5, 0.5, 1], [0.5, 0.5, 1.1]), ['可冬天来了，', '春天，也就不远了。', '等山上的草绿了，', '也许某个傍晚，', '饭盆边，又会多出一只猫。', '|', '到那时候，我们还会**遇见**。'], { present: true, grade: 'winter', gradeTo: 'warm', trans: 'dissolve' }],
-  ['57b', ph('冬天的饭盆（固定机位）\n碗里放着粮'), [], { ...NOW, trans: 'cut', min: 7.5, amb: 0.35, sfx: [[0.8, '敲碗_两下', 1], [5.2, MEOW, 0.55]] }],
+  ['56', NOW_HILL, ['一场雨，一场寒。', '冬天，就真的来了。'], { ...NOW, rainfx: 'down', rain: 0.4, counter: null, trans: 'dissolve' }],
+  // 春天：同一张后山，素描慢慢上色，猫回来了
+  ['57', fade('hill-now2', 'mountain', { at: 2.2, dur: 6 }), ['可冬天来了，', '春天，也就不远了。', '等山上的草绿了，', '也许某个傍晚，', '饭盆边，又会多出一只猫。', '|', '到那时候，我们还会**遇见**。'], { present: true, grade: 'winter', gradeTo: 'warm', rain: 0, trans: 'dissolve' }],
+  ['57b', photo('bowl-now', [0.45, 0.4, 1.12], [0.45, 0.4, 1.12]), [], { ...NOW, trans: 'cut', min: 7.5, amb: 0.35, sfx: [[0.8, '敲碗_两下', 1], [5.2, MEOW, 0.55]] }],
   ['57c', black, ['#春天见。'], { trans: 'cut', min: 3.8, amb: 0 }],
 
   // ———————— 演员表 ————————
@@ -188,11 +201,11 @@ const CHAPTERS = [
 
 // 配乐：一条主旋律从头贯穿到尾，按段落换情绪；只有小花得猫瘟、结尾等猫叫两处真正安静
 // intro 开场 / gentle 温柔 / rain 低沉 / lift 情绪抬起来 / light 轻快 / tender 柔软 / hush 几乎听不见
-// silent 安静 / hope 回暖 / sparse 只剩几个音 / rewind 倒放（吸进来的声音）/ finale 最饱满 / resolve 收尾
+// silent 安静 / stop 戛然而止 / hope 回暖 / sparse 只剩几个音 / rewind 倒放（吸进来的声音）/ finale 最饱满 / resolve 收尾
 const MUSIC = [
   ['0', 'intro'], ['c1', 'gentle'], ['c2', 'rain'], ['17', 'lift'], ['c3', 'light'], ['c4', 'tender'],
-  ['34', 'silent'], ['35', 'hush'], ['36', 'sparse'], ['c5', 'hope'], ['c6', 'sparse'], ['c7', 'rain'], ['51', 'hush'],
-  ['R1', 'rewind'], ['R7', 'intro'], ['52', 'gentle'], ['54', 'light'], ['56', 'sparse'], ['57', 'finale'],
+  ['34', 'silent'], ['35', 'hush'], ['36', 'sparse'], ['c5', 'hope'], ['c6', 'sparse'], ['c7', 'rain'], ['50', 'hush'],
+  ['R1', 'rewind'], ['R7', 'stop'], ['52', 'gentle'], ['54', 'light'], ['56', 'sparse'], ['57', 'finale'],
   ['57b', 'silent'], ['57c', 'hush'], ['58', 'finale'], ['end', 'resolve']
 ]
 
@@ -206,11 +219,11 @@ const HIGHLIGHT = [
   ['24', { lines: ['我发了一张**通缉令**。'], min: 4.5 }],
   '28', ['33', { lines: ['那时候我不知道，', '这是它**最后的一个月**。'] }], '34',
   ['39', { lines: ['后来，我做了一个小程序，', '叫**遇见小花猫**。小花，就是它。'] }],
-  'R1', 'R2', 'R4', 'R6', 'R7',
+  'R1', 'R2', 'R4', 'R6b', 'R7',
   ['54', { lines: ['大老猫，小痣，小黑，小白，小花，', '小小白，小小黑，', '还有日本猫、大黄狗、老母鸡。', '来，看镜头。'], appear: { lao: 0, zhi: 0, hei: 0, bai: 0, hua: 0, xxb: 1, xxh: 1, riben: 2, dog: 2, hen: 2 } }],
   '55', ['57c', { lines: ['#完整版 11 分钟，在主页。'], min: 3.6 }]
 ]
-const HIGHLIGHT_MUSIC = [['1', 'intro'], ['11', 'rain'], ['17', 'lift'], ['22', 'light'], ['28', 'tender'], ['34', 'silent'], ['39', 'hope'], ['R1', 'rewind'], ['R7', 'intro'], ['54', 'finale'], ['57c', 'resolve']]
+const HIGHLIGHT_MUSIC = [['1', 'intro'], ['11', 'rain'], ['17', 'lift'], ['22', 'light'], ['28', 'tender'], ['34', 'silent'], ['39', 'hope'], ['R1', 'rewind'], ['R7', 'stop'], ['54', 'finale'], ['57c', 'resolve']]
 
 const SETTINGS = {
   name: '后山的猫',
