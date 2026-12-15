@@ -120,9 +120,9 @@ async function renderAudio() {
   // 声音不一次全建好：按时间排队，渲染到哪儿建到哪儿（每 2 秒停一下补下一段），不然几千个节点一起算很慢
   const jobs = []; const at = (t, fn) => jobs.push([t, fn])
 
-  // 倒计时：3、2、1，然后两拍预备
-  for (let k = 5; k >= 3; k--) tick(C.T0 - k * C.b0, 880, 0.5)
-  tick(C.T0 - 2 * C.b0, 1320, 0.55); tick(C.T0 - 1 * C.b0, 1320, 0.4)
+  // 倒计时：3、2、1 三拍，第四拍「开始」
+  for (let k = 4; k >= 2; k--) tick(C.T0 - k * C.b0, 880, 0.5)
+  tick(C.T0 - 1 * C.b0, 1320, 0.55)
   // 鼓、贝斯、琶音跟着拍子走（变速时一起变）
   C.beats.forEach((b, k) => at(b.t, () => {
     const next = C.beats[k + 1]; const len = (next ? next.t : C.END) - b.t
@@ -166,9 +166,10 @@ async function renderAudio() {
     up4.forEach((f, i) => lead(C.END + i * 0.11, f, 0.5, 1.6))
     pad(C.END, fin.tones[0] / 4, 0.12, 2.2); pad(C.END, fin.tones[2] / 4, 0.08, 2.2)
   })
-  at(SUM_AT, () => {
-    ;[up4[2], up4[3]].forEach((f, i) => lead(SUM_AT + i * 0.12, f, 0.28, 1.2))
-    pad(SUM_AT, fin.tones[0] / 4, 0.07, TOTAL - SUM_AT - 0.5); pad(SUM_AT, fin.tones[1] / 4, 0.05, TOTAL - SUM_AT - 0.5)
+  at(STAMP_AT, () => { // 盖章那一下
+    kick(STAMP_AT, 0.6)
+    ;[up4[2], up4[3]].forEach((f, i) => lead(STAMP_AT + i * 0.12, f, 0.28, 1.2))
+    pad(STAMP_AT, fin.tones[0] / 4, 0.07, TOTAL - STAMP_AT - 0.5); pad(STAMP_AT, fin.tones[1] / 4, 0.05, TOTAL - STAMP_AT - 0.5)
   })
   // 女声播报：直接进总线，不跟着配乐一起被压低
   const said = await loadVoice(ac)

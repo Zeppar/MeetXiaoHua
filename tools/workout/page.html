@@ -20,11 +20,11 @@ const save = (name, body) => fetch('/save?name=' + encodeURIComponent(name), { m
 // ================= 谱面 =================
 function build() {
   const b0 = 60 / EP.bpm
-  // 开场：先停几秒看处方笺、听女声念今日药方（EP.lead，默认 5 秒），再「准备」、3-2-1 三拍、2 拍预备
-  const T0 = (EP.lead || 5.0) + 0.9 + 5 * b0
+  // 开场不等人：一打开就是跟练画面，3、2、1 踩三拍，第四拍喊「开始」，第五拍第一个方块压线（药方留到结尾再亮）
+  const T0 = 0.3 + 4 * b0
   let cur = T0; let beatIdx = 0; let num = 0
   const notes = [], beats = [], cues = [], levels = [], parts = []
-  for (let k = -2; k < 0; k++) beats.push({ t: T0 + k * b0, i: k, prep: true, level: 0, bpm: EP.bpm })
+  for (let k = -4; k < 0; k++) beats.push({ t: T0 + k * b0, i: k, prep: true, level: 0, bpm: EP.bpm })
   EP.levels.forEach((lv, li) => {
     const L = { i: li, name: lv.name, rhythm: lv.rhythm, start: cur, count: 0 }
     lv.parts.forEach((p) => {
@@ -60,19 +60,17 @@ function build() {
 const C = build()
 const N = C.N, DIGITS = String(N).length, UNIT = EP.unit || '次'
 const ATK = EP.attack || 0.16, REL = EP.release || 0.22
-const TOTAL = C.END + 7.2
-const DONE_AT = C.END + 0.25, SUM_AT = C.END + 3.5
+const TOTAL = C.END + 5.0 // 结尾要短：亮处方笺、盖章、念一句药方（约 4 秒）就收
+const DONE_AT = C.END + 0.25, STAMP_AT = C.END + 1.1
 
 // ================= 女声播报 =================
-// 四处会念：倒计时、换节奏（换关 / 关里换花样 / 加速）、快结束、结束。每一期可以在 EP.voice 里改词：{ intro, last, lastN, done, off }
+// 四处会念：倒计时、换节奏（换关 / 关里换花样 / 加速）、快结束、结束（这时才报药名）。每一期可以在 EP.voice 里改词：{ last, lastN, done, off }
 // mode：start = 在 t 开口；end = 在 t 之前念完。pri 越小越优先，两句撞在一起时留优先的
 function voiceCues() {
   const V = EP.voice || {}; if (V.off) return []
   const out = []; const zh = { 2: '两', 3: '三', 5: '五', 10: '十' }
-  out.push({ text: V.intro || `今日药方，${EP.rx.name}。${EP.title.replace(/\s+/g, '')}。`, t: 0.5, mode: 'start', pri: 1 })
-  out.push({ text: '准备', t: C.T0 - 5 * C.b0 - 0.15, mode: 'end', pri: 1 })
-  ;['三', '二', '一'].forEach((s, i) => out.push({ text: s, t: C.T0 - (5 - i) * C.b0, mode: 'start', pri: 0 }))
-  out.push({ text: '开始', t: C.T0 - 2 * C.b0, mode: 'start', pri: 0 })
+  ;['三', '二', '一'].forEach((s, i) => out.push({ text: s, t: C.T0 - (4 - i) * C.b0, mode: 'start', pri: 0 }))
+  out.push({ text: '开始', t: C.T0 - C.b0, mode: 'start', pri: 0 })
   C.levels.forEach((l, i) => { if (i) out.push({ text: `第${'一二三四五'[i]}关，${l.name}`, t: l.start - 0.15, mode: 'end', pri: 1 }) })
   C.parts.forEach((p, i) => {
     if (p.first) return
@@ -86,7 +84,7 @@ function voiceCues() {
   const lastT = counted[N - K].t - 0.15
   for (let i = out.length - 1; i >= 0; i--) if (out[i].pri === 3 && out[i].t > lastT) out.splice(i, 1) // 念过「最后几个」就不再喊换节奏、加速
   out.push({ text: V.last || `最后${zh[K] || K}${word}`, t: lastT, mode: 'end', pri: 2 })
-  out.push({ text: V.done || '完成！今日已服药', t: C.END + 0.3, mode: 'start', pri: 0 })
+  out.push({ text: V.done || `完成！今日药方，${EP.rx.name}，已服。`, t: C.END + 0.3, mode: 'start', pri: 0 })
   return out
 }
 
@@ -176,56 +174,62 @@ function seal(cx, cy, size, rows, rot = -0.2, alpha = 0.9, scale = 1) {
   rows.forEach((r, i) => { g.font = `800 ${fs}px ${SANS}`; g.fillStyle = RED; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(r, 0, (i - (rows.length - 1) / 2) * fs * 1.12 + 2) })
   g.restore()
 }
-// 开场 = 封面：一张「电子中药」处方笺，把这一期当成一味药来开
+// 处方笺：把这一期当成一味药来开。单独导出时是封面；视频里放在结尾，练完才亮出来、盖「已服」章
 function rxFields() {
   const R = EP.rx
-  return [['成分', C.levels.map((l) => l.name + ' ' + l.count).join('、') + ' ' + UNIT], ['主治', R.cure], ['用法用量', R.usage], ['不良反应', R.side], ['禁忌', R.taboo], ['贮藏', R.keep || '请置于收藏夹，想起来就服']]
+  // 栏目名故意不用「主治 / 用法用量 / 不良反应 / 禁忌」这些说明书原词：平台会把它们当成医疗内容
+  return [['成分', C.levels.map((l) => l.name + ' ' + l.count).join('、') + ' ' + UNIT], ['适用', R.cure], ['用法', R.usage], ['后劲', R.side], ['注意', R.taboo], ['贮藏', R.keep || '请置于收藏夹，想起来就服']]
 }
-function intro(t, alpha) {
+function paper(t, alpha) {
   const R = EP.rx
   g.save(); g.globalAlpha = alpha
   const X = 70, Y = 286, PW = 940, PH = 1154, L = 130, RX = 950
   g.save(); g.shadowColor = 'rgba(60,50,30,0.18)'; g.shadowBlur = 50; g.shadowOffsetY = 18; rr(X, Y, PW, PH, 26); g.fillStyle = PAPER; g.fill(); g.restore()
   rr(X + 14, Y + 14, PW - 28, PH - 28, 16); g.lineWidth = 2; g.strokeStyle = rgba(AC, 0.35); g.stroke()
   // 抬头
-  text((EP.brand || '电子中药') + ' · 处方笺', L, 384, `800 52px ${SANS}`, INK)
+  text((EP.brand || '电子中药') + ' · 今日药方', L, 384, `800 52px ${SANS}`, INK)
   pill(R.no, RX, 366, { font: `700 30px ${SANS}`, stroke: AC, color: AC, h: 58, padX: 24, align: 'right' })
   text('工位偷练专用 · 本方不含任何药物，只带你动一动', L, 430, `400 24px ${SANS}`, GRAY)
   g.fillStyle = AC; g.fillRect(L, 456, RX - L, 5); g.fillRect(L, 467, RX - L, 2)
-  ;[['姓名', '打工人'], ['科别', EP.series.split('·').pop().trim()], ['日期', '今天']].forEach(([k, v], i) => {
+  ;[['姓名', '打工人'], ['药柜', EP.series.split('·').pop().trim()], ['日期', '今天']].forEach(([k, v], i) => {
     const x = L + i * 280
     text(k, x, 528, `400 26px ${SANS}`, GRAY); text(v, x + 66, 528, `700 30px ${SANS}`, INK)
     g.fillStyle = FAINT; g.fillRect(x + 60, 542, 170, 2)
   })
-  // 药名
-  text('Rp.', L, 640, `italic 700 76px ${SERIF}`, AC)
-  fit(R.name, 540, 742, 112, 800, INK, 780, 'center')
-  pill(EP.title, 540, 842, { font: `700 44px ${SANS}`, fill: AC, color: '#fff', h: 82, padX: 40 })
-  g.fillStyle = FAINT; g.fillRect(L, 912, RX - L, 2)
-  // 说明书
-  rxFields().forEach(([k, v], i) => {
-    const y = 982 + i * 66
-    text('【' + k + '】', L - 14, y, `700 30px ${SANS}`, AC)
-    fit(v, L + 196, y, 30, k === '禁忌' ? 700 : 500, INK, RX - L - 196)
-  })
+  if (COVER) { // 封面：缩成小图也要一眼看出是哪个动作 —— 动作和次数最大，药名退到第二层，说明书只留四行
+    const [act, ...rest] = EP.title.split(' ')
+    text('Rp.', L, 622, `italic 700 64px ${SERIF}`, AC)
+    fit(act, 540, 776, 156, 800, INK, 800, 'center')
+    text(rest.join(' '), 540, 906, `800 116px ${NUM}`, AC, 'center')
+    pill(`${R.name}`, 540, 986, { font: `700 44px ${SANS}`, fill: AC, color: '#fff', h: 80, padX: 40 })
+    g.fillStyle = FAINT; g.fillRect(L, 1056, RX - L, 2)
+    rxFields().filter(([k]) => k !== '成分' && k !== '贮藏').forEach(([k, v], i) => {
+      const y = 1120 + i * 62
+      text('【' + k + '】', L - 14, y, `700 30px ${SANS}`, AC)
+      fit(v, L + 196, y, 30, k === '注意' ? 700 : 500, INK, RX - L - 196)
+    })
+  } else { // 结尾：练完才亮药名
+    text('Rp.', L, 640, `italic 700 76px ${SERIF}`, AC)
+    fit(R.name, 540, 742, 112, 800, INK, 780, 'center')
+    pill(EP.title, 540, 842, { font: `700 44px ${SANS}`, fill: AC, color: '#fff', h: 82, padX: 40 })
+    g.fillStyle = FAINT; g.fillRect(L, 912, RX - L, 2)
+    rxFields().forEach(([k, v], i) => {
+      const y = 982 + i * 66
+      text('【' + k + '】', L - 14, y, `700 30px ${SANS}`, AC)
+      fit(v, L + 196, y, 30, k === '注意' ? 700 : 500, INK, RX - L - 196)
+    })
+  }
   g.fillStyle = FAINT; g.fillRect(L, 1344, RX - L, 2)
-  text('医师', L, 1402, `400 26px ${SANS}`, GRAY); text(EP.brand || '电子中药', L + 66, 1402, `700 30px ${SANS}`, INK)
+  text('掌柜', L, 1402, `400 26px ${SANS}`, GRAY); text(EP.brand || '电子中药', L + 66, 1402, `700 30px ${SANS}`, INK)
   text('本方不是药，不能替代治疗', L + 250, 1402, `400 24px ${SANS}`, GRAY)
-  seal(868, 1372, 118, ['电子', '中药'])
-  // 纸下面：一句钩子 + 倒计时（3、2、1 踩在拍子上）
+  if (COVER) seal(884, 1378, 100, ['电子', '中药']); else seal(868, 1372, 118, ['电子', '中药']) // 封面上「禁忌」那行可能很长，章小一点、靠下一点，别压到字
+  // 纸下面：封面放钩子；结尾放「评论区扣已服」
   if (COVER) { fit(EP.hook, 540, 1580, 50, 800, INK, 900, 'center'); fit(EP.tip, 540, 1650, 32, 400, GRAY, 900, 'center') }
   else {
-    fit(EP.hook, 540, 1506, 36, 700, INK, 900, 'center')
-    const cx = 540, cy = 1618, r = 70
-    g.globalAlpha *= ease((t - (C.T0 - 5 * C.b0 - 1.0)) / 0.3) // 圆环到喊「准备」时才出现，前面几秒只看处方笺
-    g.lineWidth = 8; g.strokeStyle = FAINT; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.stroke()
-    const k = (t - (C.T0 - 5 * C.b0)) / C.b0 // 0..3
-    if (k >= 0) {
-      const n = 3 - Math.min(2, Math.floor(k)); const f = clamp(k - Math.floor(Math.min(2, k)))
-      g.strokeStyle = INK; g.lineCap = 'round'; g.beginPath(); g.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * clamp(k / 3)); g.stroke()
-      const pop = 1 + 0.25 * clamp(1 - f / 0.25)
-      g.save(); g.translate(cx, cy); g.scale(pop, pop); g.font = `800 88px ${NUM}`; g.fillStyle = INK; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(n), 0, 6); g.restore()
-    } else text('准备', cx, cy + 12, `600 34px ${SANS}`, GRAY, 'center')
+    const k = clamp((t - STAMP_AT) / 0.18) // 盖章：从大到小砸下来
+    if (k > 0) seal(858, 846, 164, ['已', '服'], -0.22, 0.92 * k, 1 + 0.9 * (1 - ease(k)))
+    fit(`${N} / ${N} ${UNIT} · ${EP.done.sub}`, 540, 1512, 34, 600, INK, 900, 'center')
+    pill(EP.done.pill || '评论区扣「已服」', 540, 1612, { font: `700 40px ${SANS}`, stroke: AC, fill: rgba(AC, 0.1), color: INK, h: 84, padX: 44, scale: 1 + 0.1 * clamp(1 - (t - STAMP_AT - 0.2) / 0.25) * (t >= STAMP_AT + 0.2 ? 1 : 0) })
   }
   g.restore()
 }
@@ -236,6 +240,43 @@ const LANE_W = NL > 2 ? 150 : 256, LANE_TOP = 706, LINE_Y = 1150
 const LANE_CX = NL > 2 ? EP.lanes.map((_, i) => 540 + (i - (NL - 1) / 2) * 176) : [372, 708]
 const SPEED = (LINE_Y - LANE_TOP) / (4 * C.b0) // 基础速度下，一条轨道里同时能看到 4 拍
 
+// 开场浮层：盖在卡片上半截，三行字说清楚「谁该练、练什么、怎么做」，中间数 3 2 1；方块已经在下面往下落，「开始」一喊浮层就撤
+const CALL = EP.call || EP.rx.cure.split('、')[0] + '的，跟着练'
+function countIn(t) {
+  const c0 = C.T0 - 4 * C.b0, go = C.T0 - C.b0
+  const a = 1 - ease((t - (go + 0.3)) / 0.25); if (a <= 0) return
+  const x0 = 140, w = 800, y0 = 548, h = 326
+  g.save(); g.globalAlpha = a
+  g.save(); g.shadowColor = 'rgba(60,50,30,0.22)'; g.shadowBlur = 40; g.shadowOffsetY = 14; rr(x0, y0, w, h, 36); g.fillStyle = PAPER; g.fill(); g.restore()
+  rr(x0, y0, w, h, 36); g.lineWidth = 3; g.strokeStyle = rgba(AC, 0.4); g.stroke()
+  fit(CALL, 540, y0 + 62, 38, 800, INK, w - 80, 'center')
+  pill(EP.title, 540, y0 + 128, { font: `700 48px ${SANS}`, fill: AC, color: '#fff', h: 84, padX: 44 })
+  const k = (t - c0) / C.b0
+  const word = k >= 3 ? '开始' : String(3 - Math.max(0, Math.floor(k)))
+  const f = k < 0 ? 1 : k - Math.floor(k); const pop = 1 + 0.22 * clamp(1 - f / 0.25)
+  g.save(); g.translate(540, y0 + 222); g.scale(pop, pop); g.font = k >= 3 ? `800 80px ${SANS}` : `800 104px ${NUM}`; g.fillStyle = k >= 3 ? AC : INK; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(word, 0, 6); g.restore()
+  fit(EP.tip, 540, y0 + 298, 30, 600, mix(INK, GRAY, 0.35), w - 80, 'center')
+  g.restore()
+}
+// 数 3、2、1 的时候小人先把动作示范一遍，让人一眼看懂练的是什么：一拍一下的动作每拍做一次；要保持的、起立、呼吸这种慢动作，三拍里慢慢做一次
+const DEMO = [...new Set(C.notes.filter((n) => n.level === 0).map((n) => n.type))]
+const DEMO_SLOW = C.notes[0].beats >= 2 || !!C.notes[0].def.ramp || !!C.notes[0].def.half
+function demoAt(t) {
+  const k = (t - (C.T0 - 4 * C.b0)) / C.b0
+  if (k < 0 || k >= 3) return null
+  let def, v
+  if (DEMO_SLOW) {
+    const ramps = DEMO.map((x) => EP.tokens[x]).filter((d) => d.ramp === 'in' || d.ramp === 'out')
+    def = ramps.length >= 2 ? ramps[k < 1.5 ? 0 : 1] : EP.tokens[DEMO[0]]
+    v = k < 1.5 ? ease(k / 1.1) : 1 - ease((k - 1.5) / 1.1)
+  } else {
+    const f = k - Math.floor(k)
+    def = EP.tokens[DEMO[Math.floor(k) % DEMO.length]]
+    v = f < 0.5 ? ease(f / 0.2) : 1 - ease((f - 0.5) / 0.3)
+  }
+  const a = EP.lanes.map((_, li) => def.ramp ? (def.lanes.includes(li) ? 1 : 0) : def.lanes.includes(li) ? v : 0)
+  return { a, c: Math.max(...a), breath: def.ramp ? v : 0, last: { def, lanes: def.lanes } }
+}
 function infoRow(t, s) {
   const over = t >= C.END
   if (s.level) {
@@ -323,38 +364,6 @@ function lanes(t, s, alpha) {
   text(EP.lineHint, 540, 1210, `400 26px ${SANS}`, GRAY, 'center')
   g.restore()
 }
-function outro(t) {
-  const R = EP.rx
-  const a1 = ease((t - DONE_AT) / 0.35) * (1 - ease((t - SUM_AT + 0.3) / 0.3))
-  if (a1 > 0) {
-    g.save(); g.globalAlpha = a1
-    const pop = 1 + 0.12 * clamp(1 - (t - DONE_AT) / 0.35)
-    g.save(); g.translate(540, 790); g.scale(pop, pop); text('今日已服药', 0, 0, `800 96px ${SANS}`, INK, 'center'); g.restore()
-    const k = clamp((t - DONE_AT - 0.35) / 0.18) // 盖章：从大到小砸下来
-    if (k > 0) seal(840, 668, 132, ['已', '服'], -0.22, 0.92 * k, 1 + 0.9 * (1 - ease(k)))
-    fit(`${R.name} · ${EP.title} · ${N} / ${N}`, 540, 880, 36, 600, AC, 820, 'center')
-    fit(EP.done.sub, 540, 944, 32, 400, GRAY, 820, 'center')
-    pill(EP.done.pill || '评论区扣「已服」', 540, 1050, { font: `700 36px ${SANS}`, stroke: AC, fill: rgba(AC, 0.1), color: INK, h: 76, padX: 40 })
-    g.restore()
-  }
-  const a2 = ease((t - SUM_AT) / 0.35)
-  if (a2 > 0) {
-    g.save(); g.globalAlpha = a2
-    fit(`${EP.brand || '电子中药'} · ${R.name}`, 540, 660, 56, 800, AC, 800, 'center')
-    text(`${R.no} · ${EP.title}`, 540, 722, `400 30px ${SANS}`, GRAY, 'center')
-    C.levels.forEach((l, i) => {
-      const y = 826 + i * 80
-      text(`第${i + 1}关 · ${l.name}`, 210, y, `600 36px ${SANS}`, INK)
-      text(l.count + ' ' + UNIT, 870, y, `700 36px ${NUM}`, INK, 'right')
-      if (i < C.levels.length - 1) { g.fillStyle = FAINT; g.fillRect(210, y + 26, 660, 2) }
-    })
-    g.fillStyle = FAINT; g.fillRect(250, 1052, 580, 2)
-    fit('【贮藏】' + (R.keep || '请置于收藏夹，想起来就服'), 540, 1104, 28, 600, INK, 800, 'center')
-    EP.notice.forEach((s, i) => fit(s, 540, 1158 + i * 38, 24, 400, GRAY, 820, 'center'))
-    g.restore()
-  }
-}
-
 // 小人在 figures.js 里，每一期用 EP.figure 选一种
 function keys(s) {
   const K = EP.keys; const n = K.labels.length
@@ -372,19 +381,16 @@ function keys(s) {
 function frameAt(t) {
   const s = stateAt(t)
   background(); header(t, s)
-  const sw = C.T0 - 2 * C.b0 // 开场切到跟练的时刻
-  const gameA = ease((t - (sw - 0.3)) / 0.3)
-  if (gameA < 1) intro(t, 1 - gameA)
-  if (gameA > 0) {
-    g.save(); g.globalAlpha = gameA
+  if (COVER) paper(0, 1)
+  else {
     infoRow(t, s); card()
     lanes(t, s, 1 - ease((t - C.END) / 0.3))
-    g.restore()
-    if (t >= C.END) outro(t)
-    g.save(); g.globalAlpha = gameA
-    FIGURES[EP.figure.type](t >= C.END ? REST : s, EP.figure)
-    if (t < C.END) keys(s)
-    g.restore()
+    const fs = demoAt(t) || s
+    FIGURES[EP.figure.type](t >= C.END ? REST : fs, EP.figure)
+    if (t < C.END) keys(fs)
+    countIn(t)
+    const endA = ease((t - DONE_AT) / 0.35) // 结尾：整块跟练画面换成处方笺
+    if (endA > 0) { g.save(); g.globalAlpha = endA; background(); g.restore(); header(t, s); paper(t, endA) }
   }
   text(EP.caption, 540, 1790, `500 34px ${SANS}`, INK, 'center')
   // 水印：画面右下角
@@ -473,9 +479,9 @@ async function main() {
   if (Q.get('mode') === 'stills') {
     const at = (x) => x.endsWith('%') ? TOTAL * parseFloat(x) / 100 : x[0] === 'e' ? C.END + (+x.slice(1)) : x[0] === 'n' ? (() => { const n = C.notes[Math.min(C.notes.length - 1, +x.slice(1))]; return n.t + n.len * 0.6 })() : +x
     let list = (Q.get('t') || '0').split(',')
-    if (list[0] === 'auto') { // 自检用：封面、每种动作各一帧、最后一关、已服药、总结
+    if (list[0] === 'auto') { // 自检用：开场、每种动作各一帧、最后一关、结尾盖章前后
       const firsts = Object.keys(EP.tokens).map((k) => C.notes.find((n) => n.type === k)).filter(Boolean).map((n) => 'n' + n.i)
-      list = ['0', ...firsts, 'n' + (C.notes.length - 3), 'e1.5', 'e5']
+      list = ['0', ...firsts, 'n' + (C.notes.length - 3), 'e0.9', 'e3']
       await save('workout/stills/' + name + '.txt', list.join(','))
       // 排版自检：左边「跟着做」和右边「节奏」的字别压到中间的大数字；处方笺上的字别缩得太小
       g.font = `700 160px ${NUM}`; const nw = g.measureText('0'.repeat(DIGITS)).width; g.font = `500 40px ${NUM}`; const sw = g.measureText('/' + N).width

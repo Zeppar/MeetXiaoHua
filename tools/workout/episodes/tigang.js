@@ -1,8 +1,9 @@
 var EP = {
-  file: '坐着提肛40次',
+  file: '坐着提肛30次',
   series: '工位偷练 · 腰腹柜',
-  title: '坐着提肛 40 次',
+  title: '坐着提肛 30 次',
   hook: '表面风平浪静 · 内里暗暗使劲',
+  call: '想偷偷练又怕被发现的，跟着练',
   tip: '像憋住尿那样往上提，屁股大腿都别夹',
   caption: '提肛：盆底往上提再放松，全程面无表情',
   brand: '电子中药',
@@ -18,13 +19,13 @@ var EP = {
   music: { key: 5, prog: 'Cmaj7 Fmaj7 Am7 G', drums: 'lofi', bass: 'long', lead: 'ep', bed: true, swing: 0.15 },
   levels: [
     { name: '一提一放', rhythm: '一拍提 一拍放', parts: [
-      { pattern: 'q2', repeat: 8, cue: '往上提！像憋住尿' },
-      { pattern: 'q2', repeat: 8, cue: '正常呼吸，别憋气' } ] },
+      { pattern: 'q2', repeat: 5, cue: '往上提！像憋住尿' },
+      { pattern: 'q2', repeat: 5, cue: '正常呼吸，别憋气' } ] },
     { name: '提住三拍', rhythm: '两提一住', parts: [
       { pattern: 'q2 q2 h4', repeat: 2, cue: '提两下，再提住三拍' },
       { pattern: 'h4 q2 q2', repeat: 2, cue: '换！先提住三拍，再提两下' } ] },
     { name: '提住更久', rhythm: '提住七拍', parts: [
-      { pattern: 'q2 q2 q2 q2 h8', repeat: 2, cue: '提四下，再提住七拍' },
+      { pattern: 'q2 q2 h8', repeat: 2, cue: '提两下，再提住七拍' },
       { pattern: 'q2', repeat: 2, cue: '最后两个！' } ] }
   ],
   done: { sub: '没人发现，就是练对了' },

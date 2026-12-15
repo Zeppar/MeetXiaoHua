@@ -1,13 +1,13 @@
 var EP = {
-  file: '跟着方块呼吸8次',
+  file: '跟着方块呼吸6次',
   series: '工位偷练 · 安神柜',
-  title: '跟着方块呼吸 8 次',
+  title: '跟着方块呼吸 6 次',
   hook: '方案改到第八版了？ · 先喘口气',
   tip: '鼻子吸、嘴巴慢慢呼，肩膀别动，只动肚子',
   caption: '腹式呼吸：吸气鼓肚子，呼气收回去',
   brand: '电子中药',
   accent: '#3F8F6B',
-  rx: { no: '第 16 味', name: '心平气和饮', cure: '方案改到第八版、火气上头', usage: '吸四拍、呼六拍，一次约 80 秒', side: '突然不想回消息', taboo: '头晕、手麻就恢复正常呼吸，别硬憋' },
+  rx: { no: '第 16 味', name: '心平气和饮', cure: '方案改到第八版、火气上头', usage: '吸四拍、呼六拍，一次约 1 分钟', side: '突然不想回消息', taboo: '头晕、手麻就恢复正常呼吸，别硬憋' },
   figure: { type: 'side', mode: 'breath' },
   lanes: ['吸气', '呼气'],
   // full：整段都在做；ramp：肚子慢慢鼓起来 / 收回去 / 保持；呼气和停顿不计数
@@ -23,9 +23,9 @@ var EP = {
   music: { key: 0, prog: 'Cmaj7 Fmaj7', per: 8, drums: 'soft', bass: 'long', lead: 'flute', bed: true },
   levels: [
     { name: '吸四呼四', rhythm: '吸 4 拍 呼 4 拍', parts: [
-      { pattern: 'i4 o4', repeat: 3, cue: '鼻子吸气，肚子鼓起来' } ] },
+      { pattern: 'i4 o4', repeat: 2, cue: '鼻子吸气，肚子鼓起来' } ] },
     { name: '呼得更长', rhythm: '吸 4 拍 呼 6 拍', parts: [
-      { pattern: 'i4 o6', repeat: 3, cue: '呼气拉长到六拍' } ] },
+      { pattern: 'i4 o6', repeat: 2, cue: '呼气拉长到六拍' } ] },
     { name: '中间停一下', rhythm: '吸 4 停 2 呼 6', parts: [
       { pattern: 'i4 p2 o6', repeat: 2, cue: '吸满后停两拍，再慢慢呼' } ] }
   ],

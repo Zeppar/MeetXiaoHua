@@ -1,7 +1,7 @@
 var EP = {
-  file: '坐着夹臀50次',
+  file: '坐着夹臀40次',
   series: '工位偷练 · 腰腹柜',
-  title: '坐着夹臀 50 次',
+  title: '坐着夹臀 40 次',
   hook: '人坐着不动 · 屁股在加班',
   tip: '夹紧时人会悄悄高一点，大腿放松',
   caption: '夹臀：臀部夹紧再放松，坐麻了就来',
@@ -18,12 +18,13 @@ var EP = {
   music: { key: -2, prog: 'Am Dm G C', drums: 'back', bass: 'walk', lead: 'organ' },
   levels: [
     { name: '两边一起', rhythm: '一拍夹 一拍放', parts: [
-      { pattern: 'b2', repeat: 8, cue: '两边一起夹紧！' },
-      { pattern: 'b2', repeat: 8, cue: '别憋气，大腿放松' } ] },
+      { pattern: 'b2', repeat: 6, cue: '两边一起夹紧！' },
+      { pattern: 'b2', repeat: 6, cue: '别憋气，大腿放松' } ] },
     { name: '左右轮流', rhythm: '左一下 右一下', parts: [
-      { pattern: 'l2 r2', repeat: 8, cue: '换！左边、右边轮流夹' } ] },
+      { pattern: 'l2 r2', repeat: 6, cue: '换！左边、右边轮流夹' } ] },
     { name: '夹住三拍', rhythm: '左 右 夹住', parts: [
-      { bpm: 108, pattern: 'l2 r2 b4', repeat: 6, cue: '提速！左、右，再一起夹住' } ] }
+      { bpm: 108, pattern: 'l2 r2 b4', repeat: 5, cue: '提速！左、右，再一起夹住' },
+      { bpm: 108, pattern: 'b2', repeat: 1, cue: '最后一个！' } ] }
   ],
   done: { sub: '屁股发酸发热就对了' },
   notice: ['跟练只是日常活动参考，不能替代治疗', '腰、尾骨、髋部疼痛先别练，不舒服就停']
