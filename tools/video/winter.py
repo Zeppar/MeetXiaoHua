@@ -1,5 +1,5 @@
-"""「现在」的画面：把 P 掉猫的照片转成冷色铅笔素描；另外做小花的手机相册。
-回忆是有颜色的照片，现在是褪了色的素描：猫走了，颜色也跟着走了。
+"""「现在」的画面：把 P 掉猫的照片做成「冬雾」（去色、偏冷、罩一层雾）；另外做小花的手机相册。
+回忆是有颜色的照片，现在是褪了色的冬雾：猫走了，颜色也跟着走了。
 
 用法：python tools/video/winter.py      （先运行 decat.py 生成 build/empty/ 里的空镜）
 结果放在 video-drafts/空镜/
@@ -36,28 +36,14 @@ def crop916(a, cx=0.5, cy=0.5, box=None):
 
 
 def sketch(a, out_w=1080):
-    """铅笔素描：颜色减淡法 + 一点线条加深 + 纸张纹理，整体偏冷灰蓝，留一丝原来的颜色"""
-    up = out_w / a.shape[1]  # 放大倍数：原图越小，先抹掉越多的噪点，不然放大后满屏碎点
+    """冬雾：去色、偏冷，罩一层上浓下淡的雾，只留一丝原来的颜色（比铅笔素描干净）"""
+    up = out_w / a.shape[1]  # 原图越小，先抹掉越多的噪点
     im = Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
     im = im.resize((out_w, round(im.height * out_w / im.width)), Image.LANCZOS)
     a = np.asarray(im, dtype=np.float64)
-    gray = a @ np.array([0.299, 0.587, 0.114])
-    gray = ndimage.gaussian_filter(gray, max(0.8, up * 0.9))
-    inv = 255 - gray
-    blur = ndimage.gaussian_filter(inv, 9)
-    dodge = np.clip(gray * 255 / np.maximum(1, 255 - blur), 0, 255)
-    # 线条加深：素描感更重一点
-    s = 255 * (dodge / 255) ** 2.2
-    # 大块的暗部轻轻铺一层灰，像铅笔排线
-    tone = ndimage.gaussian_filter(gray, 3)
-    s = s * (0.78 + 0.22 * (tone / 255))
-    # 纸张纹理
-    paper = ndimage.gaussian_filter(rng.standard_normal(s.shape), 1.1) * 5 + ndimage.gaussian_filter(rng.standard_normal(s.shape), 18) * 4
-    s = np.clip(s + paper, 0, 255)
-    # 冷色：灰蓝纸，留一丝原图颜色
-    color = a - a.mean(axis=2, keepdims=True)
-    rgb = s[..., None] * np.array([0.90, 0.95, 1.02]) + color * 0.12
-    rgb = rgb * 0.94 + np.array([214, 222, 232]) * 0.06
+    g = ndimage.gaussian_filter(a @ np.array([0.299, 0.587, 0.114]), max(1.2, up * 0.9))
+    fog = np.linspace(0.55, 0.2, a.shape[0])[:, None]
+    rgb = (g * (1 - fog) + 235 * fog)[..., None] * np.array([0.88, 0.94, 1.04]) + (a - a.mean(axis=2, keepdims=True)) * 0.08
     return Image.fromarray(np.clip(rgb, 0, 255).astype(np.uint8))
 
 
@@ -96,7 +82,7 @@ jobs = [
 ]
 for name, a in jobs:
     sketch(a).save(os.path.join(OUT, name), quality=90)
-    print('  素描 →', name)
+    print('  冬雾 →', name)
 g = load(os.path.join(EMPTY, 'grave.png'))
 Image.fromarray(g.astype(np.uint8)).save(os.path.join(OUT, '埋小花的地方.jpg'), quality=90)
 print('  → 埋小花的地方.jpg')

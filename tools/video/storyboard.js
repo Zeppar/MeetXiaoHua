@@ -35,7 +35,7 @@ const IMAGES = {
   'v1-end': '/video-drafts/空镜/开场最后一帧_原图.png',
   'v1-empty': '/video-drafts/空镜/开场最后一帧_去掉猫.png',
   'room-bg': '/tools/video/build/family-bg.jpg', // P 掉猫的老照片做成小屋画风（stylize.py 生成）
-  // 「现在」：冷色铅笔素描（winter.py 生成）。回忆是有颜色的照片，现在是褪了色的素描
+  // 「现在」：冬雾（winter.py 生成）。回忆是有颜色的照片，现在是褪了色的冬雾
   'hill-now': '/video-drafts/空镜/冬天_后山.jpg',
   'hill-now2': '/video-drafts/空镜/冬天_后山2.jpg',
   'steps-now': '/video-drafts/空镜/冬天_台阶.jpg',
@@ -55,7 +55,7 @@ const app = (src, extra) => ({ t: 'app', src, ...extra })
 const paint = (a, b, o = {}) => ({ t: 'paint', a, b, ...o })
 const black = { t: 'black' }
 const chapter = (text) => ({ t: 'chapter', text })
-// 「现在」：冬天、满屏、冷色素描。拍到了真的冬天后山，放 video-drafts/补拍/镜1.jpg 这样就会换掉
+// 「现在」：冬天、满屏、冬雾。拍到了真的冬天后山，放 video-drafts/补拍/镜1.jpg 这样就会换掉
 const NOW = { present: true, grade: 'winter' }
 const NOW_HILL = photo('hill-now', [0.5, 0.5, 1], [0.5, 0.5, 1.06])
 
@@ -66,7 +66,7 @@ const SHOTS = [
   // ———————— 序章 · 山空了：现在 → 回忆 → 现在 ————————
   ['0', black, [], { min: 2.6, trans: 'cut', rain: 0.35, amb: 0.5, sfx: [[0.5, '敲碗_两下', 0.9]], counter: null }],
   ['1', photo('hill-now', [0.5, 0.5, 1.08], [0.5, 0.5, 1]), ['这是我家后山。'], { ...NOW, rainfx: 'down', min: 4.2, trans: 'fade' }],
-  // 同一个画面：素描慢慢上色，变成那段夏天的视频，猫在吃饭（视频停在第 14.5 秒，正好是下一镜的第一帧）
+  // 同一个画面：冬雾慢慢上色，变成那段夏天的视频，猫在吃饭（视频停在第 14.5 秒，正好是下一镜的第一帧）
   ['1b', fade('hill-now', vid('三只猫又在吃饭.mp4', { end: 14.5 }), { at: 0.8, dur: 3.4 }), ['从夏天到冬天，', '这里前前后后，住过**七只猫**。', '|'], { bars: 'enter', grade: 'winter', gradeTo: 'summer', rain: 0, trans: 'cut', min: 9 }],
   ['2', fade('v1-end', 'hill-now', { at: 0.4, dur: 2.6 }), ['|', '今天，最后一只也走了。'], { bars: 'exit', grade: 'summer', gradeTo: 'winter', rain: 0.3, trans: 'cut' }],
   ['3', NOW_HILL, ['|', '其中有一只，我只认识了**一个月**。', '|', '后来，我用自己的方式，', '把它们留在了身边。'], { ...NOW, rainfx: 'down', trans: 'cut' }],
@@ -167,7 +167,7 @@ const SHOTS = [
   ['54', { t: 'family' }, ['大老猫。', '小痣，小黑，小白。', '雨里没回来的，小小白和小小黑。', '小花。', '还有偷饭的日本猫，', '大黄狗，', '和来查岗的老母鸡。', '|', '来，看镜头。'], { present: true, grade: 'warm', counter: 10, trans: 'cut', sfx: [[-0.35, '快门', 1]] }],
   ['55', { t: 'family', frozen: true }, [], { present: true, trans: 'cut', min: 3.8 }],
   ['56', NOW_HILL, ['一场雨，一场寒。', '冬天，就真的来了。'], { ...NOW, rainfx: 'down', rain: 0.4, counter: null, trans: 'dissolve' }],
-  // 春天：同一张后山，素描慢慢上色，猫回来了
+  // 春天：同一张后山，雾散了、颜色回来，猫回来了
   ['57', fade('hill-now2', 'mountain', { at: 2.2, dur: 6 }), ['可冬天来了，', '春天，也就不远了。', '等山上的草绿了，', '也许某个傍晚，', '饭盆边，又会多出一只猫。', '|', '到那时候，我们还会**遇见**。'], { present: true, grade: 'winter', gradeTo: 'warm', rain: 0, trans: 'dissolve' }],
   ['57b', photo('bowl-now', [0.45, 0.4, 1.12], [0.45, 0.4, 1.12]), [], { ...NOW, trans: 'cut', min: 7.5, amb: 0.35, sfx: [[0.8, '敲碗_两下', 1], [5.2, MEOW, 0.55]] }],
   ['57c', black, ['#春天见。'], { trans: 'cut', min: 3.8, amb: 0 }],
@@ -227,7 +227,7 @@ const HIGHLIGHT_MUSIC = [['1', 'intro'], ['11', 'rain'], ['17', 'lift'], ['22', 
 
 const SETTINGS = {
   name: '后山的猫',
-  mark: '样片 · 占位画面待替换', // 右上角小字，不想要就改成 ''
+  mark: '', // 右上角小字，比如 '样片'；空着就不显示
   musicVolume: 0.45, // 样片里配乐的音量
   origVolume: 0.35, // 视频原声的默认音量
   videoKbps: 2000 // 样片码率（千比特/秒）：越大越清楚、文件越大

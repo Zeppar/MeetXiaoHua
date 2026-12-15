@@ -50,7 +50,7 @@
 | `avatars.js` | 生成全家福和片尾用的卡通形象（大黄狗、老母鸡在 `assets/`） |
 | `music.py` | 原创配乐（程序合成的钢琴，没有版权问题） |
 | `decat.py` | 把猫从照片里 P 掉，做空镜 |
-| `winter.py` | 把 P 掉猫的空镜转成冷色素描（「现在」的画面），另外拼小花的手机相册；结果在 `video-drafts/空镜/` |
+| `winter.py` | 把 P 掉猫的空镜做成冬雾（「现在」的画面），另外拼小花的手机相册；结果在 `video-drafts/空镜/` |
 | `crop.py`、`server.js`、`page/m4a.html`、`page/mp4mux.js` | 截图裁边、本地服务、音频转码、MP4 封装 |
 | `导入剪映说明.txt` | 素材包里那份说明的模板 |
 
